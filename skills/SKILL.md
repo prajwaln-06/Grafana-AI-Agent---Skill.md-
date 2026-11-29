@@ -613,6 +613,8 @@ apply unchanged to an analysis result. For example:
 }
 ```
 
+The backend reports `execution_failed` when a generated query cannot run and `datasource_unavailable` when field discovery fails. Both include a reason and explanation.
+
 **`status: "out_of_scope_action"` (always `mode: "single"`)**
 
 ```json

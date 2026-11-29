@@ -762,7 +762,7 @@ def _prometheus_entries(executed: Any) -> list[dict]:
     entries = executed.get("results") if executed.get("mode") == "multi" else [executed]
     return [e for e in (entries or []) if isinstance(e, dict)
             and (e.get("data_source") or "").strip().lower() == "prometheus" and e.get("status") in
-            ("ok", "panic_mode_best_effort")]
+            ("ok", "panic_mode_best_effort", "execution_failed")]
 
 
 @dataclass(frozen=True)

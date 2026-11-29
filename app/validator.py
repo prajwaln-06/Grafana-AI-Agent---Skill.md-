@@ -127,7 +127,7 @@ class ValidationResult:
 
 _VALID_STATUSES = {
     "ok", "panic_mode_best_effort", "ambiguous_metric", "unsupported_metric",
-    "unmapped", "declined", "out_of_scope_action", "alert_rule_proposed",
+    "unmapped", "declined", "out_of_scope_action", "alert_rule_proposed", "execution_failed", "datasource_unavailable",
 }
 _EXECUTABLE_STATUSES = {"ok", "panic_mode_best_effort"}
 # NOTE: "alert_rule_proposed" (SKILL.md §12) is deliberately absent from
@@ -358,6 +358,8 @@ def _validate_entry(entry: dict, *, known_metrics: set[str], labels_by_metric: d
         return _validate_ambiguous(entry)
     if status == "unsupported_metric":
         return _require_fields(entry, ["reference_used", "requested_measurement", "explanation"], status)
+    if status in {"execution_failed", "datasource_unavailable"}:
+        return _require_fields(entry, ["explanation", "reason"], status)
     if status == "unmapped":
         return _require_fields(entry, ["explanation"], status)
     if status == "declined":

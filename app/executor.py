@@ -100,14 +100,14 @@ def _execute_one_entry_isolated(entry: dict, settings: Settings) -> dict:
     multi-result response. This is the fix for the isolation bug the
     pre-migration executor had."""
     try:
-        return _execute_one_entry(entry, settings)
+        result = _execute_one_entry(entry, settings)
     except Exception as exc:  # noqa: BLE001 -- intentionally broad: this is
         # the last line of defense for one entry in a batch, not a place to
         # be selective about exception types.
         logger.exception("Unhandled error executing contract entry: %s", entry.get("status"))
         if entry.get("status") not in EXECUTABLE_STATUSES:
             return entry
-        return {
+        result = {
             **entry,
             "execution": {
                 "execution_status": "endpoint_error",
@@ -117,6 +117,13 @@ def _execute_one_entry_isolated(entry: dict, settings: Settings) -> dict:
                 "fetched_at": _now_iso(),
             },
         }
+    execution = result.get("execution") or {}
+    status = execution.get("execution_status")
+    if entry.get("status") in EXECUTABLE_STATUSES and status and status not in {"success", "empty_result"}:
+        message = str(execution.get("error") or status).splitlines()[0][:240]
+        return {**result, "status": "execution_failed", "reason": status,
+                "explanation": f"The query was generated but could not be run: {message}. No result is available."}
+    return result
 
 
 def _execute_one_entry(entry: dict, settings: Settings) -> dict:

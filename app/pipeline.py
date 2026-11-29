@@ -473,6 +473,13 @@ async def _resolve_matched_group(question: str, matched: list[dict], panic_mode:
         _build_generator_context, matched, skill_index, settings, question=question, catalog=catalog)
     opensearch_only = _is_opensearch_only(matched)
 
+    os_ctx = generator_context.opensearch
+    if opensearch_only and os_ctx and (os_ctx.error or (
+        os_ctx.patterns and not os_ctx.usable and any(p.view.reason == "fetch_failed" for p in os_ctx.patterns.values())
+    )):
+        return {"mode": "single", "status": "datasource_unavailable", "reason": "opensearch_field_discovery_failed",
+                "data_source": "opensearch", "explanation": "OpenSearch field discovery is unavailable."}
+
     if not opensearch_only and generator_context.reference_universe_mismatch:
         # Batch 3 (Phase 5): a confident catalog decision shares zero
         # overlap with this reference universe's known_prometheus_metrics

@@ -357,7 +357,8 @@ def test_end_to_end_unreachable_cluster_never_yields_an_ok_query(skill_index, se
     with patch.object(runtime, "get_field_cache", return_value=dead):
         out = _pipeline(skill_index, settings, {"mode": "single", **entry({"size": 3, "query": {"bool": {"filter": [W]}}})})
     runtime.reset()
-    assert out["status"] != "ok"
+    assert out["status"] == "datasource_unavailable"
+    assert out["reason"] == "opensearch_field_discovery_failed"
 
 @pytest.mark.parametrize("fixture", ["PR-08", "LT-fast-05-attempt1", "TH-unset-OS-24-attempt1",
                                      "LT-think512-10-attempt1", "CA-04-a"])

@@ -1222,7 +1222,8 @@ def test_unresolved_root_never_leads_to_an_unfiltered_dependent_query(skill_inde
 
     assert llm.call_count == 2          # router + root only: the dependent Generator was never called
     assert not rng.called               # and no memory query of any kind ran
-    assert [r["status"] for r in result["results"]] == ["ok", "unsupported_metric"]
+    root_status = "ok" if root_outcome.status == "success" else "execution_failed"
+    assert [r["status"] for r in result["results"]] == [root_status, "unsupported_metric"]
     assert "never run across every instance" in result["results"][1]["explanation"]
 
 

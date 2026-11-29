@@ -150,3 +150,13 @@ def test_prometheus_endpoint_unreachable_surfaces_correctly(settings):
         result = executor.execute_contract(entry, settings)
     assert result["execution"]["execution_status"] == "endpoint_unreachable"
     assert result["execution"]["error"] == "Could not connect"
+
+def test_replay_down_cluster_returns_execution_failed(settings):
+    import json
+    from pathlib import Path
+    saved = json.loads((Path(__file__).parent / "fixtures/live/TH-F-down.json").read_text(encoding="utf-8-sig"))["result"]
+    with patch.object(executor, "_execute_opensearch_entry", return_value=saved["execution"]):
+        result = executor.execute_contract(saved, settings)
+    assert result["status"] == "execution_failed"
+    assert result["reason"] == "endpoint_unreachable"
+    assert result["query"] == saved["query"] and result["execution"] == saved["execution"]
