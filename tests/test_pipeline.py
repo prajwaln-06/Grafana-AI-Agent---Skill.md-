@@ -106,7 +106,7 @@ def test_validation_failure_produces_internal_status_not_a_crash(skill_index, se
         "time_range": {"from": "now-1h", "to": "now", "step": "60s"}, "explanation": "test",
     }
 
-    with patch.object(llm_client, "call_llm_json", side_effect=[router_resp, MagicMock(parsed=gen_contract)]), \
+    with patch.object(llm_client, "call_llm_json", side_effect=[router_resp, MagicMock(parsed=gen_contract), MagicMock(parsed=gen_contract)]), \
          patch.object(label_discovery, "discover_label_details_for_metrics",
                        return_value={"node_load1": label_discovery.LabelDetails(keys=["instance", "job"], values={})}):
         result = _run(pipeline.run_pipeline("load average", skill_index, settings))
@@ -545,7 +545,7 @@ def test_alert_rule_proposed_missing_threshold_is_not_auto_created(skill_index, 
         },
         "explanation": "Missing comparison -- should have been declined/parameter_requires_clarification instead.",
     }
-    with patch.object(llm_client, "call_llm_json", side_effect=[router_resp, MagicMock(parsed=gen_contract)]), \
+    with patch.object(llm_client, "call_llm_json", side_effect=[router_resp, MagicMock(parsed=gen_contract), MagicMock(parsed=gen_contract)]), \
          patch.object(label_discovery, "discover_label_details_for_metrics", return_value={"node_cpu_seconds_total": label_discovery.LabelDetails(keys=[], values={})}):
         result = _run(pipeline.run_pipeline("alert me on CPU", skill_index, enabled))
 
@@ -1156,10 +1156,10 @@ def test_malformed_root_contract_is_rejected_and_nothing_executes(skill_index, m
     """Scenario 5 (root stage): the observed malformed shapes are rejected by
     the unchanged validator; the dependency path surfaces that as
     validation_failed and never falls back, executes, or calls the dependent."""
-    llm = _ScriptedLLM(_router_resp(), malformed)
+    llm = _ScriptedLLM(_router_resp(), malformed, malformed)
     result, llm, inst, rng = _run_compound(skill_index, llm)
 
-    assert llm.call_count == 2
+    assert llm.call_count == 3
     assert not inst.called and not rng.called
     assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
     assert expected_fragment in result["explanation"]

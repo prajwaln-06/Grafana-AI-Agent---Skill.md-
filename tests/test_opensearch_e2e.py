@@ -54,7 +54,7 @@ def ask(skill_index, settings, families, generated, raw=None, search_side_effect
     """Run the pipeline then the executor. Returns (executed_contract, search_mock)."""
     router = MagicMock(parsed={"gate_stop": None, "panic_mode": False, "unresolved_topics": [],
                                "matched_references": [{"reference_path": REF[f], "data_source": "opensearch"} for f in families]})
-    with patch.object(llm_client, "call_llm_json", side_effect=[router, MagicMock(parsed=generated)] * 3):
+    with patch.object(llm_client, "call_llm_json", side_effect=[router, MagicMock(parsed=generated), MagicMock(parsed=generated)]):
         contract = asyncio.run(pipeline.run_pipeline(question, skill_index, settings))
     outcomes = raw if isinstance(raw, list) else [raw]
     effect = search_side_effect or [opensearch_client.ExecutionOutcome(status="success", raw_body=o) if isinstance(o, dict) else o

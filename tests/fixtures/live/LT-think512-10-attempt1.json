@@ -1,0 +1,1 @@
+{"result":{"mode":"single","status":"validation_failed","explanation":"OpenSearch query rejected (aggregation_invalid): aggs/by_switch/aggs/by_location/terms: unsupported key(s) ['fields.Location.keyword']"},"session_id":null}

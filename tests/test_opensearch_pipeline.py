@@ -115,6 +115,28 @@ def test_unreachable_cluster_gives_unusable_context_not_a_guess(skill_index, set
     assert not ctx.opensearch.usable
 
 
+def test_second_rejection_is_final(skill_index, settings, fixture_cache):
+    matched = [{"reference_path": CTL_REF, "data_source": "opensearch"}]
+    first = {"mode": "single", "status": "out_of_scope_action", "explanation": "missing action"}
+    second = {"mode": "single", "status": "ambiguous_metric", "candidates": [{"name": "only"}],
+              "reference_used": CTL_REF, "clarification": "which?", "explanation": "test"}
+    with patch.object(llm_client, "call_llm_json", side_effect=[
+        MagicMock(parsed={"matched_references": matched}), MagicMock(parsed=first), MagicMock(parsed=second)
+    ]) as calls:
+        out = _run(pipeline.run_pipeline("controller errors", skill_index, settings))
+    assert calls.call_count == 3 and out["status"] == "validation_failed"
+    assert "2+" in out["explanation"] and "requested_action" not in out["explanation"]
+
+
+def test_generator_transport_error_is_not_repaired(skill_index, settings, fixture_cache):
+    matched = [{"reference_path": CTL_REF, "data_source": "opensearch"}]
+    with patch.object(llm_client, "call_llm_json", side_effect=[
+        MagicMock(parsed={"matched_references": matched}), llm_client.LLMCallError("offline failure")
+    ]) as calls, pytest.raises(llm_client.LLMCallError):
+        _run(pipeline.run_pipeline("controller errors", skill_index, settings))
+    assert calls.call_count == 2
+
+
 def test_context_build_failure_is_contained(settings):
     with patch.object(runtime, "get_registry", side_effect=RuntimeError("x")):
         ctx = runtime.build_request_context([{"reference_path": CTL_REF, "data_source": "opensearch"}], settings)
@@ -220,7 +242,7 @@ def test_validator_fails_closed_when_context_unavailable():
 def _pipeline(skill_index, settings, generator_contract):
     router = MagicMock(parsed={"gate_stop": None, "panic_mode": False, "unresolved_topics": [],
                                "matched_references": [{"reference_path": CTL_REF, "data_source": "opensearch"}]})
-    with patch.object(llm_client, "call_llm_json", side_effect=[router, MagicMock(parsed=generator_contract)]):
+    with patch.object(llm_client, "call_llm_json", side_effect=[router, MagicMock(parsed=generator_contract), MagicMock(parsed=generator_contract)]):
         return _run(pipeline.run_pipeline("controller errors in the last day", skill_index, settings))
 
 
@@ -336,3 +358,25 @@ def test_end_to_end_unreachable_cluster_never_yields_an_ok_query(skill_index, se
         out = _pipeline(skill_index, settings, {"mode": "single", **entry({"size": 3, "query": {"bool": {"filter": [W]}}})})
     runtime.reset()
     assert out["status"] != "ok"
+
+@pytest.mark.parametrize("fixture", ["PR-08", "LT-fast-05-attempt1", "TH-unset-OS-24-attempt1",
+                                     "LT-think512-10-attempt1", "CA-04-a"])
+def test_repair_prompt_preserves_recorded_validation_error(fixture, skill_index, settings, fixture_cache):
+    from pathlib import Path
+    reason = json.loads((Path(__file__).parent / "fixtures/live" / (fixture + ".json")).read_text(
+        encoding="utf-8-sig"))["result"]["explanation"]
+    matched = [{"reference_path": CTL_REF, "data_source": "opensearch"}]
+    good = {"mode": "single", **entry({"size": 3, "query": {"bool": {"filter": [W]}}})}
+    bad = {**good, "query": {**good["query"], "aggs": {"by_switch": {"terms": {"fields.Location.keyword": 3}}}}}
+    real_validate = pipeline.validator.validate_contract
+    def validate(contract, **kwargs):
+        result = real_validate(contract, **kwargs)
+        return result if result.passed else pipeline.validator.ValidationResult(False, reason)
+    with patch.object(pipeline.validator, "validate_contract", side_effect=validate), patch.object(
+        llm_client, "call_llm_json", side_effect=[MagicMock(parsed={"matched_references": matched}),
+                                                  MagicMock(parsed=bad), MagicMock(parsed=good)]) as calls:
+        out = _run(pipeline.run_pipeline("controller errors", skill_index, settings))
+    assert out["status"] == "ok" and out["metadata"]["repaired"]
+    assert calls.call_count == 3
+    assert reason in calls.call_args.kwargs["prompt"]
+    assert calls.call_args.kwargs["prompt"].startswith(calls.call_args_list[1].kwargs["prompt"])

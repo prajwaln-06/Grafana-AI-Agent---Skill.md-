@@ -937,7 +937,7 @@ def test_catalog_status_validation_on_rejects_a_pending_review_metric_end_to_end
         ),
     )
     settings = _settings(skills_root, catalog_metric_status_validation_enabled=True)
-    with patch.object(llm_client, "call_llm_json", side_effect=[_router_resp(), _gen_resp()]), \
+    with patch.object(llm_client, "call_llm_json", side_effect=[_router_resp(), _gen_resp(), _gen_resp()]), \
          patch.object(pipeline, "_get_catalog", return_value=pending_catalog), \
          patch("app.label_discovery.discover_label_details_for_metrics", return_value={}):
         result = _run(pipeline.run_pipeline("cpu usage on node-1", skill_index, settings))
@@ -1010,6 +1010,7 @@ def test_alert_proposal_for_unknown_metric_is_rejected_end_to_end(skill_index, s
     settings = _alert_catalog_settings(skills_root)
     with patch.object(llm_client, "call_llm_json",
                        side_effect=[_alert_router_resp(), _alert_gen_resp(metric_name="totally_made_up_metric",
+                                                                           condition_query="totally_made_up_metric > 90"), _alert_gen_resp(metric_name="totally_made_up_metric",
                                                                            condition_query="totally_made_up_metric > 90")]), \
          patch("app.label_discovery.discover_label_details_for_metrics", return_value={}):
         result = _run(pipeline.run_pipeline("alert me if made up metric exceeds 90", skill_index, settings))
@@ -1045,7 +1046,7 @@ def test_alert_proposal_for_rejected_catalog_metric_is_rejected_end_to_end(skill
         ),
     )
     settings = _alert_catalog_settings(skills_root, catalog_metric_status_validation_enabled=True)
-    with patch.object(llm_client, "call_llm_json", side_effect=[_alert_router_resp(), _alert_gen_resp()]), \
+    with patch.object(llm_client, "call_llm_json", side_effect=[_alert_router_resp(), _alert_gen_resp(), _alert_gen_resp()]), \
          patch.object(pipeline, "_get_catalog", return_value=rejected_catalog), \
          patch("app.label_discovery.discover_label_details_for_metrics",
                return_value={"node_cpu_seconds_total": label_discovery.LabelDetails(keys=[], values={})}):
@@ -1275,11 +1276,11 @@ def test_ordinary_level2_validation_failure_does_not_trigger_level3(skill_index,
     fabricated["query"] = "totally_made_up_metric"
     attempt2 = MagicMock(parsed=fabricated)
 
-    with patch.object(llm_client, "call_llm_json", side_effect=[router_resp, attempt1, attempt2]) as mock, \
+    with patch.object(llm_client, "call_llm_json", side_effect=[router_resp, attempt1, attempt2, attempt2]) as mock, \
          patch("app.label_discovery.discover_label_details_for_metrics", return_value={}):
         result = _run(pipeline.run_pipeline("cpu utilization busy idle", skill_index, settings, catalog=real_catalog))
 
-    assert mock.call_count == 3  # no Level-3 router/Generator calls
+    assert mock.call_count == 4  # no Level-3 router/Generator calls
     assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
 
 
@@ -1350,12 +1351,12 @@ def test_level3_preserves_catalog_status_validation(skill_index, skills_root, re
     level3_gen_resp = MagicMock(parsed=_ok_entry_for("node_load1"))
 
     with patch.object(llm_client, "call_llm_json",
-                       side_effect=[router_resp, attempt1, attempt2, level3_router_resp, level3_gen_resp]) as mock, \
+                       side_effect=[router_resp, attempt1, attempt2, level3_router_resp, level3_gen_resp, level3_gen_resp]) as mock, \
          patch("app.label_discovery.discover_label_details_for_metrics", return_value={}):
         result = _run(pipeline.run_pipeline("cpu utilization busy idle", skill_index, settings,
                                              catalog=pending_catalog))
 
-    assert mock.call_count == 5
+    assert mock.call_count == 6
     assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
     assert "discovered_pending_review" in result["explanation"]
 

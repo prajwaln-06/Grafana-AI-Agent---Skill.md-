@@ -128,7 +128,7 @@ def _generator(metric):
 
 
 def _ask(index, settings, metric):
-    with patch.object(llm_client, "call_llm_json", side_effect=[_router(), _generator(metric)]), \
+    with patch.object(llm_client, "call_llm_json", side_effect=[_router(), _generator(metric), _generator(metric)]), \
          patch("app.label_discovery.discover_label_details_for_metrics", return_value={}):
         return _run(pipeline.run_pipeline(QUESTION, index, settings))
 

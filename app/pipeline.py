@@ -309,6 +309,7 @@ query actually runs.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from dataclasses import dataclass, field, replace
@@ -372,6 +373,7 @@ class PipelineContext:
     previous_question: str | None = None
     previous_result: dict | None = None
     clarification_answer: str | None = None
+    repair_used: bool = False
 
 
 def _fast_opensearch_route(question: str, settings: Settings, context: PipelineContext,
@@ -394,7 +396,7 @@ def _fast_opensearch_route(question: str, settings: Settings, context: PipelineC
 async def run_pipeline(question: str, skill_index: SkillIndex, settings: Settings,
                         context: PipelineContext | None = None,
                         catalog: Catalog | None = None) -> dict:
-    context = context or PipelineContext()
+    context = replace(context, repair_used=False) if context else PipelineContext()
 
     # `catalog` is an optional, explicit override (mainly for tests, and for
     # any future admin/reload path); ordinary callers (app/agent.py) never
@@ -528,7 +530,7 @@ async def _resolve_matched_group(question: str, matched: list[dict], panic_mode:
     # result, already behaves exactly like "no candidate scope", so there
     # is nothing to fall back FROM in that case; retrying would just
     # repeat the same unconstrained attempt.
-    if level1_candidate_scope and _should_fallback_to_level2(merged, validated):
+    if not context.repair_used and level1_candidate_scope and _should_fallback_to_level2(merged, validated):
         logger.info(
             "catalog_generator_candidates: Level-1 candidate scope %s was insufficient for "
             "question %r (%s) -- retrying once with a Level-2 (all metrics belonging to the "
@@ -560,7 +562,7 @@ async def _resolve_matched_group(question: str, matched: list[dict], panic_mode:
         # -- see validator.py's `_check_candidate_scope`), so
         # `_contract_reports_unsupported_metric` is the only signal to
         # check here.
-        if _contract_reports_unsupported_metric(contract):
+        if not context.repair_used and _contract_reports_unsupported_metric(contract):
             logger.info(
                 "catalog_generator_candidates: Level 2 was still insufficient for question %r -- "
                 "falling back to Level 3 (re-running the existing full, catalog-unnarrowed "
@@ -1469,13 +1471,34 @@ async def _run_generation_attempt(question: str, matched: list[dict], panic_mode
     is `merged`'s `ValidationResult`, computed once here so the caller
     never has to validate the same contract twice.
     """
-    contract = await _run_generator(question, matched, panic_mode, generator_context, skill_index, settings,
-                                     context, action_intent=action_intent, stage_scope_text=stage_scope_text)
-    contract = _normalize_then_canonicalise(contract, generator_context.opensearch)
-    contract = _apply_alert_rule_defaults(contract, settings)
-    merged = _merge_unresolved_topics(contract, unresolved_topics)
-    validated = validator.validate_contract(merged, candidate_metric_scope=candidate_metric_scope,
-                                             **validator_kwargs)
+    def validate(raw):
+        contract = _normalize_then_canonicalise(raw, generator_context.opensearch)
+        contract = _apply_alert_rule_defaults(contract, settings)
+        merged = _merge_unresolved_topics(contract, unresolved_topics)
+        result = validator.validate_contract(merged, candidate_metric_scope=candidate_metric_scope, **validator_kwargs)
+        return contract, merged, result
+
+    async def generate(**extra):
+        return await _run_generator(question, matched, panic_mode, generator_context, skill_index, settings,
+                                    context, action_intent=action_intent, stage_scope_text=stage_scope_text, **extra)
+
+    raw = await generate()
+    previous = json.dumps(raw, ensure_ascii=False)
+    contract, merged, validated = validate(raw)
+    if not validated.passed and not validated.candidate_scope_violation and not context.repair_used:
+        context.repair_used = True
+        reason = validated.reason
+        instruction = (f"Your previous answer was rejected by the validator with this error:\n{reason}\n"
+                       f"Your previous answer was:\n{previous}\n"
+                       "Return one corrected, complete JSON answer that follows the response contract. "
+                       "Do not change what the user asked.")
+        with os_timings.stage("repair_ms"):
+            contract, merged, validated = validate(await generate(repair=instruction))
+        if validated.passed:
+            merged.setdefault("metadata", {})["repaired"] = True
+            for entry in merged.get("results", [merged]):
+                entry.setdefault("guard_notes", {}).setdefault("applied", []).append(
+                    f"repaired once after validation error: {reason[:120]}")
     return contract, merged, validated
 
 
@@ -2506,7 +2529,7 @@ async def _run_generator(question: str, matched: list[dict], panic_mode: bool,
                           ctx: GeneratorContext, skill_index: SkillIndex, settings: Settings,
                           context: PipelineContext, action_intent: str = "read_query",
                           parent_context_text: str | None = None,
-                          stage_scope_text: str | None = None) -> dict:
+                          stage_scope_text: str | None = None, repair: str | None = None) -> dict:
     logs_only = action_intent != _ALERT_ACTION_INTENT and _is_opensearch_only(matched)
     references = ctx.reference_texts.items()
     prompt_parts = []
@@ -2567,6 +2590,8 @@ async def _run_generator(question: str, matched: list[dict], panic_mode: bool,
     if logs_only:
         prompt_parts.append(f"\nUser question: {question}")
 
+    if repair:
+        prompt_parts.append(repair)
     prompt = "\n\n".join(prompt_parts)
     policy = {}
     if logs_only:

@@ -1,0 +1,1 @@
+{"result":{"mode":"single","status":"validation_failed","explanation":"status 'ambiguous_metric' must list 2+ 'candidates' -- ambiguity between fewer than two options isn't ambiguity."},"session_id":null}

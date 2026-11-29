@@ -32,6 +32,8 @@ class RequestTimings:
     def snapshot(self) -> dict:
         with self._lock:
             values = {name: round(self.values[name], 3) if name in self.values else None for name in STAGES}
+            if "repair_ms" in self.values:
+                values["repair_ms"] = round(self.values["repair_ms"], 3)
         return {**values, "total_ms": round((perf_counter() - self.start) * 1_000, 3)}
 
 
