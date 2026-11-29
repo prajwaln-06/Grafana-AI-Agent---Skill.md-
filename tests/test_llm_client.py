@@ -16,9 +16,11 @@ from app.config import GeminiTransportSettings
 def clear_clients():
     llm_client._clients.clear()
     llm_client._model_routes.clear()
+    llm_client._no_thinking.clear()
     yield
     llm_client._clients.clear()
     llm_client._model_routes.clear()
+    llm_client._no_thinking.clear()
 
 
 def _fake_client(response_text=None, side_effect=None):
@@ -170,7 +172,8 @@ def test_rate_limit_honors_retry_after(monkeypatch, header, delay):
     fake = _fake_client(side_effect=[rate_limit, SimpleNamespace(text="{}")])
     with patch("google.genai.Client", return_value=fake), patch.object(llm_client.time, "sleep") as sleep:
         llm_client.call_llm_json("q", "s", "key", "model")
-    sleep.assert_called_once_with(delay)
+    sleep.assert_called_once()
+    assert delay <= sleep.call_args.args[0] <= delay + 1
 
 
 def test_parse_failure_retries_once_without_sleep_even_with_more_attempts():
@@ -227,6 +230,29 @@ def test_thinking_rejection_retries_the_same_request_without_only_that_option():
     sleep.assert_not_called()
 
 
+def test_generic_400_with_a_thinking_config_retries_without_it_and_is_remembered():
+    # Real Gemini reports a rejected thinking budget only as a generic 400 that never says "thinking".
+    generic = genai_errors.ClientError(400, {"error": {"message": "Request contains an invalid argument."}})
+    fake = _fake_client(side_effect=[generic, SimpleNamespace(text="{}"), SimpleNamespace(text="{}")])
+    with patch("google.genai.Client", return_value=fake):
+        llm_client.call_llm_json("q", "s", "key", "model", thinking_budget=0)
+        llm_client.call_llm_json("q", "s", "key", "model", thinking_budget=0)
+    configs = [c.kwargs["config"] for c in fake.models.generate_content.call_args_list]
+    assert configs[0].thinking_config.thinking_budget == 0
+    assert configs[1].thinking_config is None          # the retry drops only the thinking option
+    assert configs[2].thinking_config is None          # remembered: the second call never re-sends it
+    assert fake.models.generate_content.call_count == 3
+
+
+def test_a_genuine_400_without_thinking_still_fails_fast():
+    generic = genai_errors.ClientError(400, {"error": {"message": "Request contains an invalid argument."}})
+    fake = _fake_client(side_effect=[generic, generic])
+    with patch("google.genai.Client", return_value=fake), patch.object(llm_client.time, "sleep"):
+        with pytest.raises(llm_client.LLMCallError, match="non-retryable"):
+            llm_client.call_llm_json("q", "s", "key", "model", thinking_budget=0)
+    assert fake.models.generate_content.call_count == 2   # one try with thinking, one without, then the real error
+
+
 @pytest.mark.parametrize("datasources,action,apply", [
     (["prometheus"], "read_query", False),
     (["prometheus"], "propose_alert_rule", False),
@@ -263,3 +289,19 @@ def test_router_thinking_is_opt_in(settings, skill_index, budget):
     if budget is not None:
         expected.thinking_config = types.ThinkingConfig(thinking_budget=budget)
     assert fake.models.generate_content.call_args.kwargs["config"] == expected
+
+@pytest.mark.parametrize("delay", [3, 90])
+def test_structured_quota_delay(delay):
+    failure = genai_errors.ClientError(429, {"error": {"message": "Please retry in 7s",
+        "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": f"{delay}s"}]}})
+    fake = _fake_client(side_effect=[failure, SimpleNamespace(text="{}")])
+    with patch("google.genai.Client", return_value=fake), patch.object(llm_client.time, "sleep") as sleep:
+        if delay == 90:
+            with pytest.raises(llm_client.LLMRateLimitError) as caught:
+                llm_client.call_llm_json("q", "s", "key", "model")
+            assert caught.value.retry_after == 90 and fake.models.generate_content.call_count == 1
+            sleep.assert_not_called()
+        else:
+            assert llm_client.call_llm_json("q", "s", "key", "model").parsed == {}
+            assert delay <= sleep.call_args.args[0] <= delay + 1
+            assert fake.models.generate_content.call_count == 2

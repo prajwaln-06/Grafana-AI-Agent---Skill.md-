@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import random
+import re
 import time
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
@@ -25,6 +26,17 @@ _model_routes: dict[tuple, _ModelRoute] = {}
 
 class LLMCallError(Exception):
     """Gemini returned a permanent failure or exhausted the allowed attempts."""
+
+
+class LLMRateLimitError(LLMCallError):
+    def __init__(self, retry_after: float | None):
+        super().__init__("Gemini request quota exhausted")
+        self.retry_after = retry_after
+
+
+class _QuotaError(Exception):
+    def __init__(self, delay: float | None):
+        self.delay = delay
 
 
 class _PermanentError(Exception):
@@ -74,6 +86,14 @@ def call_llm_json(prompt: str, system_instruction: str, api_key: str, model: str
             if parse_retry_used:
                 break
             parse_retry_used = True
+        except _QuotaError as exc:
+            logger.warning("Gemini quota reached on attempt %d/%d, delay=%s", attempt, attempts, exc.delay)
+            if attempt == attempts or (exc.delay is not None and exc.delay > settings.gemini_rate_limit_max_wait_seconds):
+                raise LLMRateLimitError(exc.delay) from exc
+            delay = exc.delay if exc.delay is not None else min(BASE_BACKOFF_SECONDS * 2 ** transport_retries,
+                                                                settings.gemini_rate_limit_max_wait_seconds)
+            transport_retries += 1
+            time.sleep(delay + random.uniform(0, 1))
         except _TransientError as exc:
             last_error = exc
             if attempt < attempts:
@@ -108,18 +128,29 @@ def _client_for(genai, types, api_key: str, timeout_seconds: float):
         return client, identity, studio
 
 
+_no_thinking: set[tuple] = set()  # (client id, model) pairs that rejected a thinking config
+
+
 def _generate_content(client, model: str, prompt: str, config, errors):
+    key = (id(client), model)
+    if key in _no_thinking and getattr(config, "thinking_config", None) is not None:
+        config = config.model_copy(update={"thinking_config": None})
     try:
         return client.models.generate_content(model=model, contents=prompt, config=config)
     except (errors.APIError, TypeError, ValueError) as exc:
-        # Older Gemini models and SDKs can reject a thinking configuration.
-        # Preserve the original request settings and remove only that option.
+        # Some models/routes reject a thinking configuration, and Gemini often reports it only as a generic
+        # "Request contains an invalid argument" 400 that never mentions "thinking". So: when a thinking
+        # config was sent and the request failed with a 400 (or an SDK argument error), retry ONCE without
+        # only that option. A genuine 400 fails again on the retry and is raised as before, and the model is
+        # remembered so later calls skip the doomed first attempt.
         if (getattr(config, "thinking_config", None) is None
-                or (isinstance(exc, errors.APIError) and exc.code != 400)
-                or "thinking" not in str(exc).lower()):
+                or (isinstance(exc, errors.APIError) and exc.code != 400)):
             raise
-        return client.models.generate_content(
+        response = client.models.generate_content(
             model=model, contents=prompt, config=config.model_copy(update={"thinking_config": None}))
+        _no_thinking.add(key)
+        logger.warning("Model %r rejected a thinking config; sending without it from now on", model)
+        return response
 
 
 def _generate(client, identity: tuple, studio: bool, model: str, prompt: str, config, errors):
@@ -146,20 +177,30 @@ def _generate(client, identity: tuple, studio: bool, model: str, prompt: str, co
     return _generate_content(client, _STUDIO_MODELS[route.candidate], prompt, config, errors)
 
 
-def _retry_after(error) -> float:
+def _retry_after(error) -> float | None:
+    payload = getattr(error, "details", None)
+    if isinstance(payload, dict):
+        for item in payload.get("error", payload).get("details", []) or []:
+            if isinstance(item, dict) and str(item.get("@type", "")).split("/")[-1] == "google.rpc.RetryInfo":
+                match = re.fullmatch(r"(\d+(?:\.\d+)?)s", str(item.get("retryDelay", "")))
+                if match:
+                    return float(match[1])
+    match = re.search(r"please retry in\s+(\d+(?:\.\d+)?)s", str(error.message), re.I)
+    if match:
+        return float(match[1])
     response = getattr(error, "response", None)
     headers = getattr(response, "headers", None)
     value = headers.get("Retry-After") if headers is not None else None
     if not value:
-        return 0
+        return None
     try:
         try:
             delay = float(value)
         except ValueError:
             delay = parsedate_to_datetime(value).timestamp() - time.time()
-        return max(0, delay) if math.isfinite(delay) else 0
+        return max(0, delay) if math.isfinite(delay) else None
     except (ValueError, TypeError, OverflowError):
-        return 0
+        return None
 
 
 def _call_gemini_once(prompt: str, system_instruction: str, api_key: str, model: str,
@@ -198,7 +239,9 @@ def _call_gemini_once(prompt: str, system_instruction: str, api_key: str, model:
                 f"HTTP {exc.code} from Gemini API (model={model!r}): {exc.message}. "
                 f"Check GEMINI_API_KEY and GEMINI_MODEL in your .env -- this will not resolve on retry."
             ) from exc
-        raise _TransientError(str(exc), _retry_after(exc) if exc.code == 429 else 0) from exc
+        if exc.code == 429:
+            raise _QuotaError(_retry_after(exc)) from exc
+        raise _TransientError(str(exc)) from exc
     except Exception as exc:  # SDK transport failures have the same retry surface.
         raise _TransientError(str(exc)) from exc
 

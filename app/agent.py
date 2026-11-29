@@ -1,4 +1,5 @@
 import asyncio
+from app.llm_client import LLMCallError
 import json
 import logging
 from time import monotonic
@@ -299,6 +300,8 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
                 }),
             )
             return
+        except LLMCallError:
+            raise
         except Exception:
             logger.exception("Pipeline failed for question: %s", question)
             yield Event(

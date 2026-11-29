@@ -21,6 +21,7 @@ class GeminiTransportSettings(BaseSettings):
 
     gemini_http_timeout_seconds: float = Field(
         default=60.0, gt=0, description="Default Gemini HTTP timeout per request in seconds.")
+    gemini_rate_limit_max_wait_seconds: float = Field(default=20, ge=0, description="Maximum wait requested by Gemini before returning HTTP 429.")
     gemini_max_attempts: int = Field(
         default=3, ge=1, description="Maximum Gemini request attempts following transient or JSON parse failures.")
 

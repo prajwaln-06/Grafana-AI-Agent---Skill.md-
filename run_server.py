@@ -2,6 +2,9 @@ import asyncio
 import hmac
 import json
 import logging
+import math
+import re
+from app.llm_client import LLMCallError, LLMRateLimitError
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -251,6 +254,14 @@ async def query(body: QueryRequest, request: Request) -> QueryResponse:
             new_message=types.Content(parts=[types.Part(text=body.question)]),
         ):
             events.append(event)
+    except LLMRateLimitError as exc:
+        seconds = max(1, math.ceil(exc.retry_after if exc.retry_after is not None else 20))
+        raise HTTPException(429, f"The language model is rate limited. Retry in about {seconds} seconds.",
+                            headers={"Retry-After": str(seconds)}) from None
+    except LLMCallError as exc:
+        status = re.search(r"HTTP (\d{3})\b", str(exc))
+        cause = f"upstream HTTP {status[1]}" if status else "invalid response or transport failure"
+        raise HTTPException(502, f"The language model call failed: {cause}.") from None
     except Exception:
         logger.exception("Agent run failed")
         raise HTTPException(status_code=502, detail="The query pipeline failed unexpectedly. Please try again.")

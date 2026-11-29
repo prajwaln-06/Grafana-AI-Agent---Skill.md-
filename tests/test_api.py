@@ -308,3 +308,12 @@ def test_dependent_compound_query_returns_filtered_multi_result_with_synthesis_t
 def pipeline_marker_absent(result: dict) -> bool:
     from app.pipeline import ALREADY_EXECUTED_MARKER
     return ALREADY_EXECUTED_MARKER not in result
+
+def test_quota_failure_returns_retry_after():
+    from app.llm_client import LLMRateLimitError
+    with patch("app.agent.run_pipeline", side_effect=LLMRateLimitError(41)):
+        with _client() as client:
+            response = client.post("/api/v1/query", json={"question": "anything"})
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "41"
+    assert response.json()["detail"] == "The language model is rate limited. Retry in about 41 seconds."
