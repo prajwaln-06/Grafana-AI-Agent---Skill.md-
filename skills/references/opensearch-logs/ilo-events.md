@@ -176,7 +176,6 @@ Who logged into `leif-login03-bmc` in the last 24 hours (`term` on `host.keyword
   "intent": "rows",
   "query": {
     "size": 20,
-    "sort": [ { "@timestamp": "desc" } ],
     "query": { "bool": { "filter": [
       { "range": { "@timestamp": { "gte": "now-24h", "lte": "now" } } },
       { "term": { "host.keyword": "leif-login03-bmc" } },
@@ -286,7 +285,6 @@ Root login and logout events (event code AND the user name in the message):
   "intent": "rows",
   "query": {
     "size": 20,
-    "sort": [ { "@timestamp": "desc" } ],
     "query": { "bool": { "filter": [
       { "range": { "@timestamp": { "gte": "now-24h", "lte": "now" } } },
       { "terms": { "Oem.Hpe.Code": [1017, 1018] } },

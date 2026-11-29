@@ -1,0 +1,320 @@
+﻿{
+    "result":  {
+                   "mode":  "single",
+                   "status":  "ok",
+                   "data_source":  "opensearch",
+                   "pattern_id":  "fabric_health",
+                   "reference_used":  "references/opensearch-logs/fabric-health.md",
+                   "measurement_used":  {
+                                            "type":  "raw_metric",
+                                            "name":  "fabric health matching multiple terms",
+                                            "source_metrics":  [
+
+                                                               ]
+                                        },
+                   "query":  {
+                                 "query":  {
+                                               "bool":  {
+                                                            "filter":  [
+                                                                           {
+                                                                               "range":  {
+                                                                                             "@timestamp":  {
+                                                                                                                "gte":  "now-1h",
+                                                                                                                "lte":  "now"
+                                                                                                            }
+                                                                                         }
+                                                                           }
+                                                                       ],
+                                                            "should":  [
+                                                                           {
+                                                                               "bool":  {
+                                                                                            "should":  [
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "link down"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "link downed"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "link downing"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "link downs"
+                                                                                                                                }
+                                                                                                           }
+                                                                                                       ],
+                                                                                            "minimum_should_match":  1
+                                                                                        }
+                                                                           },
+                                                                           {
+                                                                               "bool":  {
+                                                                                            "should":  [
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "port flap"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "port flapped"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "port flapping"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "port flaps"
+                                                                                                                                }
+                                                                                                           }
+                                                                                                       ],
+                                                                                            "minimum_should_match":  1
+                                                                                        }
+                                                                           },
+                                                                           {
+                                                                               "bool":  {
+                                                                                            "should":  [
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "CRC error"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "CRC errored"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "CRC erroring"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "CRC errors"
+                                                                                                                                }
+                                                                                                           }
+                                                                                                       ],
+                                                                                            "minimum_should_match":  1
+                                                                                        }
+                                                                           },
+                                                                           {
+                                                                               "bool":  {
+                                                                                            "should":  [
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "degrad"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "degrade"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "degraded"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "degrades"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "degrading"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "degrads"
+                                                                                                                                }
+                                                                                                           }
+                                                                                                       ],
+                                                                                            "minimum_should_match":  1
+                                                                                        }
+                                                                           },
+                                                                           {
+                                                                               "bool":  {
+                                                                                            "should":  [
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "timeout"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "timeouted"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "timeouting"
+                                                                                                                                }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match_phrase":  {
+                                                                                                                                    "fields.Value":  "timeouts"
+                                                                                                                                }
+                                                                                                           }
+                                                                                                       ],
+                                                                                            "minimum_should_match":  1
+                                                                                        }
+                                                                           }
+                                                                       ],
+                                                            "minimum_should_match":  2
+                                                        }
+                                           },
+                                 "size":  20,
+                                 "sort":  [
+                                              {
+                                                  "@timestamp":  "desc"
+                                              }
+                                          ],
+                                 "_source":  [
+                                                 "@timestamp",
+                                                 "fields.Switch",
+                                                 "fields.Port",
+                                                 "fields.Location",
+                                                 "fields.PhysicalContext",
+                                                 "fields.PhysicalSubContext",
+                                                 "fields.Value"
+                                             ],
+                                 "timeout":  "10s"
+                             },
+                   "explanation":  "Searches fabric health log rows from the last hour matching at least 2 of the specified error terms.",
+                   "index":  "slingshot_crayfabrichealth-*",
+                   "guard_notes":  {
+                                       "applied":  [
+                                                       "query/bool/should[0]/match_phrase: text search \u0027link down\u0027 also matches its other word forms [\u0027link downed\u0027, \u0027link downing\u0027, \u0027link downs\u0027] (tense/plural), so the wording of the question does not change the result",
+                                                       "query/bool/should[1]/match_phrase: text search \u0027port flap\u0027 also matches its other word forms [\u0027port flapped\u0027, \u0027port flapping\u0027, \u0027port flaps\u0027] (tense/plural), so the wording of the question does not change the result",
+                                                       "query/bool/should[2]/match_phrase: text search \u0027CRC error\u0027 also matches its other word forms [\u0027CRC errored\u0027, \u0027CRC erroring\u0027, \u0027CRC errors\u0027] (tense/plural), so the wording of the question does not change the result",
+                                                       "query/bool/should[3]/match_phrase: text search \u0027degraded\u0027 also matches its other word forms [\u0027degrad\u0027, \u0027degrade\u0027, \u0027degrades\u0027, \u0027degrading\u0027, \u0027degrads\u0027] (tense/plural), so the wording of the question does not change the result",
+                                                       "query/bool/should[4]/match_phrase: text search \u0027timeout\u0027 also matches its other word forms [\u0027timeouted\u0027, \u0027timeouting\u0027, \u0027timeouts\u0027] (tense/plural), so the wording of the question does not change the result",
+                                                       "server-side timeout 10s added (an expired timeout is reported as a partial result)"
+                                                   ],
+                                       "warnings":  [
+
+                                                    ],
+                                       "text_search":  {
+                                                           "keywords":  [
+                                                                            "link down",
+                                                                            "port flap",
+                                                                            "CRC error",
+                                                                            "degrad",
+                                                                            "timeout"
+                                                                        ],
+                                                           "minimum_should_match":  2,
+                                                           "source":  "explicit",
+                                                           "ranked":  false
+                                                       },
+                                       "explicit_minimum":  true
+                                   },
+                   "execution":  {
+                                     "execution_status":  "empty_result",
+                                     "resolved_time_range":  {
+                                                                 "from_expression":  "now-1h",
+                                                                 "to_expression":  "now",
+                                                                 "start":  "2026-11-29T08:49:50.381251Z",
+                                                                 "end":  "2026-11-29T09:49:50.381251Z",
+                                                                 "seconds":  3600.0,
+                                                                 "max_seconds":  604800,
+                                                                 "max_window":  "7d"
+                                                             },
+                                     "endpoint":  "http://127.0.0.1:9250",
+                                     "fetched_at":  "2026-11-29T09:49:51.192899Z",
+                                     "result_type":  "hits",
+                                     "hits":  [
+
+                                              ],
+                                     "hit_count":  0,
+                                     "total_hits":  0,
+                                     "had_invalid_samples":  false,
+                                     "truncated":  false,
+                                     "metadata":  {
+                                                      "source":  "opensearch",
+                                                      "took_ms":  801,
+                                                      "timed_out":  false,
+                                                      "shards":  {
+                                                                     "total":  4,
+                                                                     "successful":  4,
+                                                                     "skipped":  3,
+                                                                     "failed":  0
+                                                                 },
+                                                      "partial":  false,
+                                                      "partial_reasons":  [
+
+                                                                          ],
+                                                      "count":  {
+                                                                    "value":  0,
+                                                                    "relation":  "eq",
+                                                                    "exact":  true
+                                                                },
+                                                      "rows":  {
+                                                                   "returned":  0,
+                                                                   "matched":  0,
+                                                                   "matched_exact":  true,
+                                                                   "more_available":  false
+                                                               },
+                                                      "observed_range":  null,
+                                                      "redaction":  {
+                                                                        "applied":  true,
+                                                                        "policy":  {
+                                                                                       "usernames":  true,
+                                                                                       "ip_mode":  "mask_all"
+                                                                                   },
+                                                                        "redacted_usernames":  0,
+                                                                        "redacted_ip_addresses":  0
+                                                                    },
+                                                      "severity_vocabulary":  {
+                                                                                  "fields.PhysicalSubContext":  "observed"
+                                                                              },
+                                                      "query_window":  {
+                                                                           "from_expression":  "now-1h",
+                                                                           "to_expression":  "now",
+                                                                           "start":  "2026-11-29T08:49:50.381251Z",
+                                                                           "end":  "2026-11-29T09:49:50.381251Z",
+                                                                           "seconds":  3600.0,
+                                                                           "max_seconds":  604800,
+                                                                           "max_window":  "7d"
+                                                                       },
+                                                      "text_search":  {
+                                                                          "keywords":  [
+                                                                                           "link down",
+                                                                                           "port flap",
+                                                                                           "CRC error",
+                                                                                           "degrad",
+                                                                                           "timeout"
+                                                                                       ],
+                                                                          "minimum_should_match":  2,
+                                                                          "source":  "explicit",
+                                                                          "ranked":  false
+                                                                      },
+                                                      "text_search_note":  "No document met the search conditions in this window. The text search required at least 2 of: link down, port flap, CRC error, degrad, timeout. Ask for any of these words to use a minimum of 1.",
+                                                      "timings":  {
+                                                                      "router_ms":  1174.931,
+                                                                      "context_ms":  1.471,
+                                                                      "generator_ms":  1744.017,
+                                                                      "validate_ms":  1.578,
+                                                                      "guard_ms":  3.964,
+                                                                      "search_client_ms":  810.141,
+                                                                      "opensearch_took_ms":  801,
+                                                                      "normalise_ms":  0.064,
+                                                                      "cache_store_ms":  null,
+                                                                      "total_ms":  3738.327
+                                                                  }
+                                                  }
+                                 }
+               },
+    "session_id":  null
+}

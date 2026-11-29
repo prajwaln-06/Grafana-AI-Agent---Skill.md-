@@ -244,3 +244,13 @@ def test_overview_documents_result_metadata_limits_and_redaction_caveats(skills_
     for needle in ("## Result metadata and limits", "observed_range", "not the full range of data available in OpenSearch",
                    "not comprehensive PII detection", "provisional", "`gte` total is a lower bound"):
         assert needle in text, needle
+
+@pytest.mark.parametrize("ranked", [True, False])
+def test_row_score_only_when_ranked(os_registry, ranked):
+    raw = resp([{**ctl(1), "_score": 1.23456}], total=1)
+    sort = [{"_score": "desc"}] if ranked else [{"@timestamp": "desc"}]
+    row = norm(os_registry, "controller_log", raw, {"sort": sort}).to_dict()["hits"][0]
+    if ranked:
+        assert row["score"] == 1.235
+    else:
+        assert "score" not in row

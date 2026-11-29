@@ -1,0 +1,506 @@
+﻿{
+    "result":  {
+                   "mode":  "single",
+                   "status":  "ok",
+                   "data_source":  "opensearch",
+                   "pattern_id":  "controller_log",
+                   "reference_used":  "references/opensearch-logs/controller-log.md",
+                   "measurement_used":  {
+                                            "type":  "raw_metric",
+                                            "name":  "controller logs with fan, off, or rpm",
+                                            "source_metrics":  [
+
+                                                               ]
+                                        },
+                   "query":  {
+                                 "query":  {
+                                               "bool":  {
+                                                            "filter":  [
+                                                                           {
+                                                                               "range":  {
+                                                                                             "@timestamp":  {
+                                                                                                                "gte":  "now-24h",
+                                                                                                                "lte":  "now"
+                                                                                                            }
+                                                                                         }
+                                                                           },
+                                                                           {
+                                                                               "term":  {
+                                                                                            "Resource.host.name.keyword":  "msmtest-host"
+                                                                                        }
+                                                                           },
+                                                                           {
+                                                                               "match":  {
+                                                                                             "Body":  {
+                                                                                                          "query":  "fan off rpm",
+                                                                                                          "operator":  "or",
+                                                                                                          "minimum_should_match":  1
+                                                                                                      }
+                                                                                         }
+                                                                           }
+                                                                       ]
+                                                        }
+                                           },
+                                 "size":  20,
+                                 "sort":  [
+                                              {
+                                                  "@timestamp":  "desc"
+                                              }
+                                          ],
+                                 "_source":  [
+                                                 "@timestamp",
+                                                 "Resource.host.name",
+                                                 "Resource.service.name",
+                                                 "Severity",
+                                                 "Body"
+                                             ],
+                                 "timeout":  "10s"
+                             },
+                   "explanation":  "Retrieves controller logs for host msmtest-host from the last 24 hours containing any of the words fan, off, or rpm.",
+                   "index":  "controllerlog-*",
+                   "guard_notes":  {
+                                       "applied":  [
+                                                       "server-side timeout 10s added (an expired timeout is reported as a partial result)"
+                                                   ],
+                                       "warnings":  [
+
+                                                    ],
+                                       "text_search":  {
+                                                           "keywords":  [
+                                                                            "fan",
+                                                                            "off",
+                                                                            "rpm"
+                                                                        ],
+                                                           "minimum_should_match":  1,
+                                                           "source":  "explicit",
+                                                           "ranked":  false
+                                                       },
+                                       "explicit_minimum":  true
+                                   },
+                   "execution":  {
+                                     "execution_status":  "success",
+                                     "resolved_time_range":  {
+                                                                 "from_expression":  "now-24h",
+                                                                 "to_expression":  "now",
+                                                                 "start":  "2026-11-28T09:35:00.072578Z",
+                                                                 "end":  "2026-11-29T09:35:00.072578Z",
+                                                                 "seconds":  86400.0,
+                                                                 "max_seconds":  604800,
+                                                                 "max_window":  "7d"
+                                                             },
+                                     "endpoint":  "http://127.0.0.1:9250",
+                                     "fetched_at":  "2026-11-29T09:35:00.082852Z",
+                                     "result_type":  "hits",
+                                     "hits":  [
+                                                  {
+                                                      "timestamp":  "2026-11-29T09:13:26.083Z",
+                                                      "severity":  null,
+                                                      "body":  "Fan 3 is off, RPM reading 0",
+                                                      "resource":  {
+
+                                                                   },
+                                                      "attributes":  {
+
+                                                                     },
+                                                      "fields":  {
+                                                                     "@timestamp":  "2026-11-29T09:13:26.083Z",
+                                                                     "Resource.host.name":  "msmtest-host",
+                                                                     "Resource.service.name":  "msmtest",
+                                                                     "Body":  "Fan 3 is off, RPM reading 0"
+                                                                 },
+                                                      "severity_assessment":  {
+                                                                                  "state":  "unknown",
+                                                                                  "abnormal":  false,
+                                                                                  "conflict":  false,
+                                                                                  "basis":  [
+
+                                                                                            ],
+                                                                                  "fields":  {
+                                                                                                 "Severity":  {
+                                                                                                                  "value":  null,
+                                                                                                                  "class":  "missing",
+                                                                                                                  "vocabulary":  "documented"
+                                                                                                              }
+                                                                                             },
+                                                                                  "missing_fields":  [
+                                                                                                         "Severity"
+                                                                                                     ],
+                                                                                  "unrecognised_fields":  [
+
+                                                                                                          ],
+                                                                                  "provisional_basis":  [
+
+                                                                                                        ]
+                                                                              }
+                                                  },
+                                                  {
+                                                      "timestamp":  "2026-11-29T09:13:26.083Z",
+                                                      "severity":  null,
+                                                      "body":  "Fan 3 is off",
+                                                      "resource":  {
+
+                                                                   },
+                                                      "attributes":  {
+
+                                                                     },
+                                                      "fields":  {
+                                                                     "@timestamp":  "2026-11-29T09:13:26.083Z",
+                                                                     "Resource.host.name":  "msmtest-host",
+                                                                     "Resource.service.name":  "msmtest",
+                                                                     "Body":  "Fan 3 is off"
+                                                                 },
+                                                      "severity_assessment":  {
+                                                                                  "state":  "unknown",
+                                                                                  "abnormal":  false,
+                                                                                  "conflict":  false,
+                                                                                  "basis":  [
+
+                                                                                            ],
+                                                                                  "fields":  {
+                                                                                                 "Severity":  {
+                                                                                                                  "value":  null,
+                                                                                                                  "class":  "missing",
+                                                                                                                  "vocabulary":  "documented"
+                                                                                                              }
+                                                                                             },
+                                                                                  "missing_fields":  [
+                                                                                                         "Severity"
+                                                                                                     ],
+                                                                                  "unrecognised_fields":  [
+
+                                                                                                          ],
+                                                                                  "provisional_basis":  [
+
+                                                                                                        ]
+                                                                              }
+                                                  },
+                                                  {
+                                                      "timestamp":  "2026-11-29T09:13:26.083Z",
+                                                      "severity":  null,
+                                                      "body":  "RPM sensor calibrated",
+                                                      "resource":  {
+
+                                                                   },
+                                                      "attributes":  {
+
+                                                                     },
+                                                      "fields":  {
+                                                                     "@timestamp":  "2026-11-29T09:13:26.083Z",
+                                                                     "Resource.host.name":  "msmtest-host",
+                                                                     "Resource.service.name":  "msmtest",
+                                                                     "Body":  "RPM sensor calibrated"
+                                                                 },
+                                                      "severity_assessment":  {
+                                                                                  "state":  "unknown",
+                                                                                  "abnormal":  false,
+                                                                                  "conflict":  false,
+                                                                                  "basis":  [
+
+                                                                                            ],
+                                                                                  "fields":  {
+                                                                                                 "Severity":  {
+                                                                                                                  "value":  null,
+                                                                                                                  "class":  "missing",
+                                                                                                                  "vocabulary":  "documented"
+                                                                                                              }
+                                                                                             },
+                                                                                  "missing_fields":  [
+                                                                                                         "Severity"
+                                                                                                     ],
+                                                                                  "unrecognised_fields":  [
+
+                                                                                                          ],
+                                                                                  "provisional_basis":  [
+
+                                                                                                        ]
+                                                                              }
+                                                  },
+                                                  {
+                                                      "timestamp":  "2026-11-29T09:13:26.083Z",
+                                                      "severity":  null,
+                                                      "body":  "Power is off for slot 2",
+                                                      "resource":  {
+
+                                                                   },
+                                                      "attributes":  {
+
+                                                                     },
+                                                      "fields":  {
+                                                                     "@timestamp":  "2026-11-29T09:13:26.083Z",
+                                                                     "Resource.host.name":  "msmtest-host",
+                                                                     "Resource.service.name":  "msmtest",
+                                                                     "Body":  "Power is off for slot 2"
+                                                                 },
+                                                      "severity_assessment":  {
+                                                                                  "state":  "unknown",
+                                                                                  "abnormal":  false,
+                                                                                  "conflict":  false,
+                                                                                  "basis":  [
+
+                                                                                            ],
+                                                                                  "fields":  {
+                                                                                                 "Severity":  {
+                                                                                                                  "value":  null,
+                                                                                                                  "class":  "missing",
+                                                                                                                  "vocabulary":  "documented"
+                                                                                                              }
+                                                                                             },
+                                                                                  "missing_fields":  [
+                                                                                                         "Severity"
+                                                                                                     ],
+                                                                                  "unrecognised_fields":  [
+
+                                                                                                          ],
+                                                                                  "provisional_basis":  [
+
+                                                                                                        ]
+                                                                              }
+                                                  },
+                                                  {
+                                                      "timestamp":  "2026-11-29T09:13:26.083Z",
+                                                      "severity":  null,
+                                                      "body":  "Fan speed nominal",
+                                                      "resource":  {
+
+                                                                   },
+                                                      "attributes":  {
+
+                                                                     },
+                                                      "fields":  {
+                                                                     "@timestamp":  "2026-11-29T09:13:26.083Z",
+                                                                     "Resource.host.name":  "msmtest-host",
+                                                                     "Resource.service.name":  "msmtest",
+                                                                     "Body":  "Fan speed nominal"
+                                                                 },
+                                                      "severity_assessment":  {
+                                                                                  "state":  "unknown",
+                                                                                  "abnormal":  false,
+                                                                                  "conflict":  false,
+                                                                                  "basis":  [
+
+                                                                                            ],
+                                                                                  "fields":  {
+                                                                                                 "Severity":  {
+                                                                                                                  "value":  null,
+                                                                                                                  "class":  "missing",
+                                                                                                                  "vocabulary":  "documented"
+                                                                                                              }
+                                                                                             },
+                                                                                  "missing_fields":  [
+                                                                                                         "Severity"
+                                                                                                     ],
+                                                                                  "unrecognised_fields":  [
+
+                                                                                                          ],
+                                                                                  "provisional_basis":  [
+
+                                                                                                        ]
+                                                                              }
+                                                  },
+                                                  {
+                                                      "timestamp":  "2026-11-29T09:13:26.083Z",
+                                                      "severity":  null,
+                                                      "body":  "Fan overheated",
+                                                      "resource":  {
+
+                                                                   },
+                                                      "attributes":  {
+
+                                                                     },
+                                                      "fields":  {
+                                                                     "@timestamp":  "2026-11-29T09:13:26.083Z",
+                                                                     "Resource.host.name":  "msmtest-host",
+                                                                     "Resource.service.name":  "msmtest",
+                                                                     "Body":  "Fan overheated"
+                                                                 },
+                                                      "severity_assessment":  {
+                                                                                  "state":  "unknown",
+                                                                                  "abnormal":  false,
+                                                                                  "conflict":  false,
+                                                                                  "basis":  [
+
+                                                                                            ],
+                                                                                  "fields":  {
+                                                                                                 "Severity":  {
+                                                                                                                  "value":  null,
+                                                                                                                  "class":  "missing",
+                                                                                                                  "vocabulary":  "documented"
+                                                                                                              }
+                                                                                             },
+                                                                                  "missing_fields":  [
+                                                                                                         "Severity"
+                                                                                                     ],
+                                                                                  "unrecognised_fields":  [
+
+                                                                                                          ],
+                                                                                  "provisional_basis":  [
+
+                                                                                                        ]
+                                                                              }
+                                                  },
+                                                  {
+                                                      "timestamp":  "2026-11-29T09:13:26.083Z",
+                                                      "severity":  null,
+                                                      "body":  "fan failure on blade 2",
+                                                      "resource":  {
+
+                                                                   },
+                                                      "attributes":  {
+
+                                                                     },
+                                                      "fields":  {
+                                                                     "@timestamp":  "2026-11-29T09:13:26.083Z",
+                                                                     "Resource.host.name":  "msmtest-host",
+                                                                     "Resource.service.name":  "msmtest",
+                                                                     "Body":  "fan failure on blade 2"
+                                                                 },
+                                                      "severity_assessment":  {
+                                                                                  "state":  "unknown",
+                                                                                  "abnormal":  false,
+                                                                                  "conflict":  false,
+                                                                                  "basis":  [
+
+                                                                                            ],
+                                                                                  "fields":  {
+                                                                                                 "Severity":  {
+                                                                                                                  "value":  null,
+                                                                                                                  "class":  "missing",
+                                                                                                                  "vocabulary":  "documented"
+                                                                                                              }
+                                                                                             },
+                                                                                  "missing_fields":  [
+                                                                                                         "Severity"
+                                                                                                     ],
+                                                                                  "unrecognised_fields":  [
+
+                                                                                                          ],
+                                                                                  "provisional_basis":  [
+
+                                                                                                        ]
+                                                                              }
+                                                  },
+                                                  {
+                                                      "timestamp":  "2026-11-29T09:13:26.083Z",
+                                                      "severity":  null,
+                                                      "body":  "fan failure with overheating",
+                                                      "resource":  {
+
+                                                                   },
+                                                      "attributes":  {
+
+                                                                     },
+                                                      "fields":  {
+                                                                     "@timestamp":  "2026-11-29T09:13:26.083Z",
+                                                                     "Resource.host.name":  "msmtest-host",
+                                                                     "Resource.service.name":  "msmtest",
+                                                                     "Body":  "fan failure with overheating"
+                                                                 },
+                                                      "severity_assessment":  {
+                                                                                  "state":  "unknown",
+                                                                                  "abnormal":  false,
+                                                                                  "conflict":  false,
+                                                                                  "basis":  [
+
+                                                                                            ],
+                                                                                  "fields":  {
+                                                                                                 "Severity":  {
+                                                                                                                  "value":  null,
+                                                                                                                  "class":  "missing",
+                                                                                                                  "vocabulary":  "documented"
+                                                                                                              }
+                                                                                             },
+                                                                                  "missing_fields":  [
+                                                                                                         "Severity"
+                                                                                                     ],
+                                                                                  "unrecognised_fields":  [
+
+                                                                                                          ],
+                                                                                  "provisional_basis":  [
+
+                                                                                                        ]
+                                                                              }
+                                                  }
+                                              ],
+                                     "hit_count":  8,
+                                     "total_hits":  8,
+                                     "had_invalid_samples":  false,
+                                     "truncated":  false,
+                                     "metadata":  {
+                                                      "source":  "opensearch",
+                                                      "took_ms":  5,
+                                                      "timed_out":  false,
+                                                      "shards":  {
+                                                                     "total":  5,
+                                                                     "successful":  5,
+                                                                     "skipped":  2,
+                                                                     "failed":  0
+                                                                 },
+                                                      "partial":  false,
+                                                      "partial_reasons":  [
+
+                                                                          ],
+                                                      "count":  {
+                                                                    "value":  8,
+                                                                    "relation":  "eq",
+                                                                    "exact":  true
+                                                                },
+                                                      "rows":  {
+                                                                   "returned":  8,
+                                                                   "matched":  8,
+                                                                   "matched_exact":  true,
+                                                                   "more_available":  false
+                                                               },
+                                                      "observed_range":  {
+                                                                             "earliest":  "2026-11-29T09:13:26.083Z",
+                                                                             "latest":  "2026-11-29T09:13:26.083Z",
+                                                                             "basis":  "earliest and latest @timestamp among the returned rows only; NOT the full range of data available in OpenSearch and NOT the query window"
+                                                                         },
+                                                      "redaction":  {
+                                                                        "applied":  true,
+                                                                        "policy":  {
+                                                                                       "usernames":  true,
+                                                                                       "ip_mode":  "mask_all"
+                                                                                   },
+                                                                        "redacted_usernames":  0,
+                                                                        "redacted_ip_addresses":  0
+                                                                    },
+                                                      "severity_vocabulary":  {
+                                                                                  "Severity":  "documented"
+                                                                              },
+                                                      "query_window":  {
+                                                                           "from_expression":  "now-24h",
+                                                                           "to_expression":  "now",
+                                                                           "start":  "2026-11-28T09:35:00.072578Z",
+                                                                           "end":  "2026-11-29T09:35:00.072578Z",
+                                                                           "seconds":  86400.0,
+                                                                           "max_seconds":  604800,
+                                                                           "max_window":  "7d"
+                                                                       },
+                                                      "text_search":  {
+                                                                          "keywords":  [
+                                                                                           "fan",
+                                                                                           "off",
+                                                                                           "rpm"
+                                                                                       ],
+                                                                          "minimum_should_match":  1,
+                                                                          "source":  "explicit",
+                                                                          "ranked":  false
+                                                                      },
+                                                      "text_search_note":  "The text search required at least 1 of: fan, off, rpm.",
+                                                      "timings":  {
+                                                                      "router_ms":  1140.265,
+                                                                      "context_ms":  0.761,
+                                                                      "generator_ms":  2319.473,
+                                                                      "validate_ms":  0.166,
+                                                                      "guard_ms":  0.612,
+                                                                      "search_client_ms":  9.381,
+                                                                      "opensearch_took_ms":  5,
+                                                                      "normalise_ms":  0.312,
+                                                                      "cache_store_ms":  null,
+                                                                      "total_ms":  3472.891
+                                                                  }
+                                                  }
+                                 }
+               },
+    "session_id":  null
+}

@@ -1,0 +1,274 @@
+﻿{
+    "result":  {
+                   "mode":  "single",
+                   "status":  "ok",
+                   "data_source":  "opensearch",
+                   "pattern_id":  "controller_log",
+                   "reference_used":  "references/opensearch-logs/controller-log.md",
+                   "measurement_used":  {
+                                            "type":  "raw_metric",
+                                            "name":  "controller logs matching fan and failure on host msmtest-host",
+                                            "source_metrics":  [
+
+                                                               ]
+                                        },
+                   "query":  {
+                                 "query":  {
+                                               "bool":  {
+                                                            "filter":  [
+                                                                           {
+                                                                               "range":  {
+                                                                                             "@timestamp":  {
+                                                                                                                "gte":  "now-24h",
+                                                                                                                "lte":  "now"
+                                                                                                            }
+                                                                                         }
+                                                                           },
+                                                                           {
+                                                                               "term":  {
+                                                                                            "Resource.host.name.keyword":  "msmtest-host"
+                                                                                        }
+                                                                           },
+                                                                           {
+                                                                               "bool":  {
+                                                                                            "should":  [
+                                                                                                           {
+                                                                                                               "match":  {
+                                                                                                                             "Body":  {
+                                                                                                                                          "query":  "fan",
+                                                                                                                                          "operator":  "or"
+                                                                                                                                      }
+                                                                                                                         }
+                                                                                                           },
+                                                                                                           {
+                                                                                                               "match":  {
+                                                                                                                             "Body":  {
+                                                                                                                                          "query":  "failure failured failures failuring",
+                                                                                                                                          "operator":  "or"
+                                                                                                                                      }
+                                                                                                                         }
+                                                                                                           }
+                                                                                                       ],
+                                                                                            "minimum_should_match":  2
+                                                                                        }
+                                                                           }
+                                                                       ]
+                                                        }
+                                           },
+                                 "size":  20,
+                                 "sort":  [
+                                              {
+                                                  "@timestamp":  "desc"
+                                              }
+                                          ],
+                                 "_source":  [
+                                                 "@timestamp",
+                                                 "Resource.host.name",
+                                                 "Resource.service.name",
+                                                 "Severity",
+                                                 "Body"
+                                             ],
+                                 "timeout":  "10s"
+                             },
+                   "explanation":  "Retrieves recent controller log entries from the last 24 hours on host msmtest-host containing the search terms fan and failure.",
+                   "index":  "controllerlog-*",
+                   "guard_notes":  {
+                                       "applied":  [
+                                                       "query/bool/filter[2]/match: default minimum_should_match 2 of 2 meaningful words applied",
+                                                       "query/bool/filter[2]/match: normalised search words and operator for the text threshold",
+                                                       "query/bool/filter[2]/match: minimum_should_match applied across 2 keyword signals",
+                                                       "server-side timeout 10s added (an expired timeout is reported as a partial result)"
+                                                   ],
+                                       "warnings":  [
+
+                                                    ],
+                                       "text_search":  {
+                                                           "keywords":  [
+                                                                            "fan",
+                                                                            "failure"
+                                                                        ],
+                                                           "minimum_should_match":  2,
+                                                           "source":  "default",
+                                                           "ranked":  false
+                                                       }
+                                   },
+                   "execution":  {
+                                     "execution_status":  "success",
+                                     "resolved_time_range":  {
+                                                                 "from_expression":  "now-24h",
+                                                                 "to_expression":  "now",
+                                                                 "start":  "2026-11-28T09:34:38.171596Z",
+                                                                 "end":  "2026-11-29T09:34:38.171596Z",
+                                                                 "seconds":  86400.0,
+                                                                 "max_seconds":  604800,
+                                                                 "max_window":  "7d"
+                                                             },
+                                     "endpoint":  "http://127.0.0.1:9250",
+                                     "fetched_at":  "2026-11-29T09:34:38.188771Z",
+                                     "result_type":  "hits",
+                                     "hits":  [
+                                                  {
+                                                      "timestamp":  "2026-11-29T09:13:26.083Z",
+                                                      "severity":  null,
+                                                      "body":  "fan failure on blade 2",
+                                                      "resource":  {
+
+                                                                   },
+                                                      "attributes":  {
+
+                                                                     },
+                                                      "fields":  {
+                                                                     "@timestamp":  "2026-11-29T09:13:26.083Z",
+                                                                     "Resource.host.name":  "msmtest-host",
+                                                                     "Resource.service.name":  "msmtest",
+                                                                     "Body":  "fan failure on blade 2"
+                                                                 },
+                                                      "severity_assessment":  {
+                                                                                  "state":  "unknown",
+                                                                                  "abnormal":  false,
+                                                                                  "conflict":  false,
+                                                                                  "basis":  [
+
+                                                                                            ],
+                                                                                  "fields":  {
+                                                                                                 "Severity":  {
+                                                                                                                  "value":  null,
+                                                                                                                  "class":  "missing",
+                                                                                                                  "vocabulary":  "documented"
+                                                                                                              }
+                                                                                             },
+                                                                                  "missing_fields":  [
+                                                                                                         "Severity"
+                                                                                                     ],
+                                                                                  "unrecognised_fields":  [
+
+                                                                                                          ],
+                                                                                  "provisional_basis":  [
+
+                                                                                                        ]
+                                                                              }
+                                                  },
+                                                  {
+                                                      "timestamp":  "2026-11-29T09:13:26.083Z",
+                                                      "severity":  null,
+                                                      "body":  "fan failure with overheating",
+                                                      "resource":  {
+
+                                                                   },
+                                                      "attributes":  {
+
+                                                                     },
+                                                      "fields":  {
+                                                                     "@timestamp":  "2026-11-29T09:13:26.083Z",
+                                                                     "Resource.host.name":  "msmtest-host",
+                                                                     "Resource.service.name":  "msmtest",
+                                                                     "Body":  "fan failure with overheating"
+                                                                 },
+                                                      "severity_assessment":  {
+                                                                                  "state":  "unknown",
+                                                                                  "abnormal":  false,
+                                                                                  "conflict":  false,
+                                                                                  "basis":  [
+
+                                                                                            ],
+                                                                                  "fields":  {
+                                                                                                 "Severity":  {
+                                                                                                                  "value":  null,
+                                                                                                                  "class":  "missing",
+                                                                                                                  "vocabulary":  "documented"
+                                                                                                              }
+                                                                                             },
+                                                                                  "missing_fields":  [
+                                                                                                         "Severity"
+                                                                                                     ],
+                                                                                  "unrecognised_fields":  [
+
+                                                                                                          ],
+                                                                                  "provisional_basis":  [
+
+                                                                                                        ]
+                                                                              }
+                                                  }
+                                              ],
+                                     "hit_count":  2,
+                                     "total_hits":  2,
+                                     "had_invalid_samples":  false,
+                                     "truncated":  false,
+                                     "metadata":  {
+                                                      "source":  "opensearch",
+                                                      "took_ms":  10,
+                                                      "timed_out":  false,
+                                                      "shards":  {
+                                                                     "total":  5,
+                                                                     "successful":  5,
+                                                                     "skipped":  2,
+                                                                     "failed":  0
+                                                                 },
+                                                      "partial":  false,
+                                                      "partial_reasons":  [
+
+                                                                          ],
+                                                      "count":  {
+                                                                    "value":  2,
+                                                                    "relation":  "eq",
+                                                                    "exact":  true
+                                                                },
+                                                      "rows":  {
+                                                                   "returned":  2,
+                                                                   "matched":  2,
+                                                                   "matched_exact":  true,
+                                                                   "more_available":  false
+                                                               },
+                                                      "observed_range":  {
+                                                                             "earliest":  "2026-11-29T09:13:26.083Z",
+                                                                             "latest":  "2026-11-29T09:13:26.083Z",
+                                                                             "basis":  "earliest and latest @timestamp among the returned rows only; NOT the full range of data available in OpenSearch and NOT the query window"
+                                                                         },
+                                                      "redaction":  {
+                                                                        "applied":  true,
+                                                                        "policy":  {
+                                                                                       "usernames":  true,
+                                                                                       "ip_mode":  "mask_all"
+                                                                                   },
+                                                                        "redacted_usernames":  0,
+                                                                        "redacted_ip_addresses":  0
+                                                                    },
+                                                      "severity_vocabulary":  {
+                                                                                  "Severity":  "documented"
+                                                                              },
+                                                      "query_window":  {
+                                                                           "from_expression":  "now-24h",
+                                                                           "to_expression":  "now",
+                                                                           "start":  "2026-11-28T09:34:38.171596Z",
+                                                                           "end":  "2026-11-29T09:34:38.171596Z",
+                                                                           "seconds":  86400.0,
+                                                                           "max_seconds":  604800,
+                                                                           "max_window":  "7d"
+                                                                       },
+                                                      "text_search":  {
+                                                                          "keywords":  [
+                                                                                           "fan",
+                                                                                           "failure"
+                                                                                       ],
+                                                                          "minimum_should_match":  2,
+                                                                          "source":  "default",
+                                                                          "ranked":  false
+                                                                      },
+                                                      "text_search_note":  "The text search required at least 2 of: fan, failure. Ask for any of these words to use a minimum of 1.",
+                                                      "timings":  {
+                                                                      "router_ms":  1705.262,
+                                                                      "context_ms":  1.059,
+                                                                      "generator_ms":  2184.79,
+                                                                      "validate_ms":  0.571,
+                                                                      "guard_ms":  1.692,
+                                                                      "search_client_ms":  16.749,
+                                                                      "opensearch_took_ms":  10,
+                                                                      "normalise_ms":  0.225,
+                                                                      "cache_store_ms":  null,
+                                                                      "total_ms":  3912.569
+                                                                  }
+                                                  }
+                                 }
+               },
+    "session_id":  null
+}

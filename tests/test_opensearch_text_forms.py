@@ -473,3 +473,16 @@ def test_signal_display_uses_original_inflection(os_ctx):
     result = check(os_ctx, "ilo_events", unordered_rows("degraded link"))
     assert result.text_search["keywords"] == ["degraded", "link"]
     assert check(os_ctx, "ilo_events", result.query).text_search["keywords"] == ["degraded", "link"]
+
+@pytest.mark.parametrize("name", ["MS-01", "MS-03", "MS-05", "FH-01"])
+def test_saved_newest_first_dsl_is_ranked(name, os_ctx):
+    from pathlib import Path
+    import json
+    saved = json.loads((Path(__file__).parent / "fixtures/live" / (name + ".json")).read_text(encoding="utf-8-sig"))["result"]
+    pid = saved["pattern_id"]
+    r = check(os_ctx, pid, saved["query"])
+    assert r.ok, r.reason
+    assert r.text_search["ranked"] and r.query["sort"] == [{"_score": "desc"}, {"@timestamp": "desc"}]
+    assert not any("match" in str(clause) for clause in r.query["query"]["bool"]["filter"])
+    again = check(os_ctx, pid, r.query)
+    assert again.ok and again.query == r.query and not again.applied

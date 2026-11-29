@@ -204,7 +204,6 @@ Controllers reporting I²C failures and bus numbers (`rows` with `match_phrase` 
   "intent": "rows",
   "query": {
     "size": 20,
-    "sort": [ { "@timestamp": "desc" } ],
     "query": { "bool": { "filter": [
       { "range": { "@timestamp": { "gte": "now-24h", "lte": "now" } } },
       { "match_phrase": { "Body": "i2c ioctl failed" } } ] } },
@@ -221,7 +220,6 @@ Hosts reporting `"LinkStatus Down"` / ports down on `x1000c2r3b0` (`rows` on `co
   "intent": "rows",
   "query": {
     "size": 20,
-    "sort": [ { "@timestamp": "desc" } ],
     "query": { "bool": { "filter": [
       { "range": { "@timestamp": { "gte": "now-24h", "lte": "now" } } },
       { "match_phrase": { "Body": "LinkStatus Down" } },

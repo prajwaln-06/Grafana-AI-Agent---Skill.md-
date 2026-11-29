@@ -224,7 +224,6 @@ Recommendations reported for port `j104p1` (`rows`: use `{"term": {"fields.Port.
   "intent": "rows",
   "query": {
     "size": 20,
-    "sort": [ { "@timestamp": "desc" } ],
     "query": { "bool": { "filter": [
       { "range": { "@timestamp": { "gte": "now-24h", "lte": "now" } } },
       { "match_phrase": { "fields.Value": "j104p1" } } ] } },

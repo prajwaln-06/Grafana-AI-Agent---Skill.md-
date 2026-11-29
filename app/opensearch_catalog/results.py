@@ -195,7 +195,8 @@ def normalize_search_response(raw: dict, *, entry: PatternEntry, query: dict, po
     aggs = raw.get("aggregations")
 
     if not aggs:
-        result = _hits(raw, entry, policy, stats, max_hits, total, relation, meta)
+        ranked = any(isinstance(item, dict) and "_score" in item for item in query.get("sort", []))
+        result = _hits(raw, entry, policy, stats, max_hits, total, relation, meta, ranked)
     else:
         result = _aggregation(raw, aggs, query, policy, stats, max_series, total, relation, meta, entry)
 
@@ -210,7 +211,7 @@ def normalize_search_response(raw: dict, *, entry: PatternEntry, query: dict, po
     return result
 
 
-def _hits(raw, entry: PatternEntry, policy, stats, max_hits, total, relation, meta) -> NormalizedResult:
+def _hits(raw, entry: PatternEntry, policy, stats, max_hits, total, relation, meta, ranked) -> NormalizedResult:
     raw_hits = (raw.get("hits") or {}).get("hits") or []
     sem = entry.severity_semantics
     sev_paths = entry.role_paths("severity") or entry.role_paths("health_state")
@@ -229,7 +230,8 @@ def _hits(raw, entry: PatternEntry, policy, stats, max_hits, total, relation, me
         if assessment is not None:
             assessment = redact_value(assessment, policy, stats)
         rows.append(Hit(timestamp=flds.get(entry.time_field), severity=sev, body=body, resource={},
-                        attributes={}, fields=flds, severity_assessment=assessment))
+                        attributes={}, fields=flds, severity_assessment=assessment,
+                        score=round(h["_score"], 3) if ranked and isinstance(h.get("_score"), (int, float)) else None))
     stamps = sorted(r.timestamp for r in rows if isinstance(r.timestamp, str))
     truncated = len(raw_hits) > max_hits
     meta["count"] = {"value": total, "relation": relation, "exact": relation == "eq"}

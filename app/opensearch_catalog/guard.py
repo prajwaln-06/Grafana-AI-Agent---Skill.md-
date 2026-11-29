@@ -1176,10 +1176,14 @@ def check_entry(entry: dict, ctx: OpenSearchContext, *, now: datetime | None = N
                 out["size"] = size
             count_only = out["size"] == 0
             score_sort = [{"_score": "desc"}, {pc.entry.time_field: "desc"}]
+            newest = body.get("sort") in ([{pc.entry.time_field: "desc"}], [{pc.entry.time_field: {"order": "desc"}}])
             ranked = (not count_only and limits.rank_text_matches
-                      and ("sort" not in body or body["sort"] == score_sort)
+                      and ("sort" not in body or newest or body["sort"] == score_sort)
                       and bool(next(_positive_text(out["query"]), None)))
-            if "sort" in body:
+            if newest and ranked:
+                out["sort"] = score_sort
+                ck.applied.append("replaced the default newest-first sort with relevance ranking")
+            elif "sort" in body:
                 if count_only:
                     _fail(CODE_BAD_CLAUSE, "`sort` is not used by a count-only query (size 0)")
                 out["sort"] = _check_sort(body["sort"], ck, score_sort if ranked else None, generated=generated)

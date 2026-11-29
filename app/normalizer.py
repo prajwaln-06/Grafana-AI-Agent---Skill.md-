@@ -119,6 +119,7 @@ class Hit:
     # (app/opensearch_catalog/analysis.py), e.g. {"position": "before"} or
     # {"lag_seconds": 300.0}. None for every other row, so their shape is unchanged.
     analysis: dict | None = None
+    score: float | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -128,6 +129,8 @@ class Hit:
             "resource": self.resource,
             "attributes": self.attributes,
         }
+        if self.score is not None:
+            d["score"] = self.score
         if self.fields is not None:
             d["fields"] = self.fields
         if self.severity_assessment is not None:

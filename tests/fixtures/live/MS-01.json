@@ -1,0 +1,216 @@
+﻿{
+    "result":  {
+                   "mode":  "single",
+                   "status":  "ok",
+                   "data_source":  "opensearch",
+                   "pattern_id":  "controller_log",
+                   "reference_used":  "references/opensearch-logs/controller-log.md",
+                   "measurement_used":  {
+                                            "type":  "raw_metric",
+                                            "name":  "controller logs containing fan off and rpm",
+                                            "source_metrics":  [
+
+                                                               ]
+                                        },
+                   "query":  {
+                                 "query":  {
+                                               "bool":  {
+                                                            "filter":  [
+                                                                           {
+                                                                               "range":  {
+                                                                                             "@timestamp":  {
+                                                                                                                "gte":  "now-24h",
+                                                                                                                "lte":  "now"
+                                                                                                            }
+                                                                                         }
+                                                                           },
+                                                                           {
+                                                                               "term":  {
+                                                                                            "Resource.host.name.keyword":  "msmtest-host"
+                                                                                        }
+                                                                           },
+                                                                           {
+                                                                               "match":  {
+                                                                                             "Body":  {
+                                                                                                          "query":  "fan off rpm",
+                                                                                                          "operator":  "and"
+                                                                                                      }
+                                                                                         }
+                                                                           }
+                                                                       ]
+                                                        }
+                                           },
+                                 "size":  20,
+                                 "sort":  [
+                                              {
+                                                  "@timestamp":  "desc"
+                                              }
+                                          ],
+                                 "_source":  [
+                                                 "@timestamp",
+                                                 "Resource.host.name",
+                                                 "Resource.service.name",
+                                                 "Severity",
+                                                 "Body"
+                                             ],
+                                 "timeout":  "10s"
+                             },
+                   "explanation":  "Retrieves controller log entries from the last 24 hours for host msmtest-host where the message body contains the words fan, off, and rpm.",
+                   "index":  "controllerlog-*",
+                   "guard_notes":  {
+                                       "applied":  [
+                                                       "server-side timeout 10s added (an expired timeout is reported as a partial result)"
+                                                   ],
+                                       "warnings":  [
+
+                                                    ],
+                                       "text_search":  {
+                                                           "keywords":  [
+                                                                            "fan",
+                                                                            "off",
+                                                                            "rpm"
+                                                                        ],
+                                                           "minimum_should_match":  null,
+                                                           "source":  "none",
+                                                           "ranked":  false
+                                                       }
+                                   },
+                   "execution":  {
+                                     "execution_status":  "success",
+                                     "resolved_time_range":  {
+                                                                 "from_expression":  "now-24h",
+                                                                 "to_expression":  "now",
+                                                                 "start":  "2026-11-28T09:34:10.893716Z",
+                                                                 "end":  "2026-11-29T09:34:10.893716Z",
+                                                                 "seconds":  86400.0,
+                                                                 "max_seconds":  604800,
+                                                                 "max_window":  "7d"
+                                                             },
+                                     "endpoint":  "http://127.0.0.1:9250",
+                                     "fetched_at":  "2026-11-29T09:34:11.098338Z",
+                                     "result_type":  "hits",
+                                     "hits":  [
+                                                  {
+                                                      "timestamp":  "2026-11-29T09:13:26.083Z",
+                                                      "severity":  null,
+                                                      "body":  "Fan 3 is off, RPM reading 0",
+                                                      "resource":  {
+
+                                                                   },
+                                                      "attributes":  {
+
+                                                                     },
+                                                      "fields":  {
+                                                                     "@timestamp":  "2026-11-29T09:13:26.083Z",
+                                                                     "Resource.host.name":  "msmtest-host",
+                                                                     "Resource.service.name":  "msmtest",
+                                                                     "Body":  "Fan 3 is off, RPM reading 0"
+                                                                 },
+                                                      "severity_assessment":  {
+                                                                                  "state":  "unknown",
+                                                                                  "abnormal":  false,
+                                                                                  "conflict":  false,
+                                                                                  "basis":  [
+
+                                                                                            ],
+                                                                                  "fields":  {
+                                                                                                 "Severity":  {
+                                                                                                                  "value":  null,
+                                                                                                                  "class":  "missing",
+                                                                                                                  "vocabulary":  "documented"
+                                                                                                              }
+                                                                                             },
+                                                                                  "missing_fields":  [
+                                                                                                         "Severity"
+                                                                                                     ],
+                                                                                  "unrecognised_fields":  [
+
+                                                                                                          ],
+                                                                                  "provisional_basis":  [
+
+                                                                                                        ]
+                                                                              }
+                                                  }
+                                              ],
+                                     "hit_count":  1,
+                                     "total_hits":  1,
+                                     "had_invalid_samples":  false,
+                                     "truncated":  false,
+                                     "metadata":  {
+                                                      "source":  "opensearch",
+                                                      "took_ms":  193,
+                                                      "timed_out":  false,
+                                                      "shards":  {
+                                                                     "total":  5,
+                                                                     "successful":  5,
+                                                                     "skipped":  2,
+                                                                     "failed":  0
+                                                                 },
+                                                      "partial":  false,
+                                                      "partial_reasons":  [
+
+                                                                          ],
+                                                      "count":  {
+                                                                    "value":  1,
+                                                                    "relation":  "eq",
+                                                                    "exact":  true
+                                                                },
+                                                      "rows":  {
+                                                                   "returned":  1,
+                                                                   "matched":  1,
+                                                                   "matched_exact":  true,
+                                                                   "more_available":  false
+                                                               },
+                                                      "observed_range":  {
+                                                                             "earliest":  "2026-11-29T09:13:26.083Z",
+                                                                             "latest":  "2026-11-29T09:13:26.083Z",
+                                                                             "basis":  "earliest and latest @timestamp among the returned rows only; NOT the full range of data available in OpenSearch and NOT the query window"
+                                                                         },
+                                                      "redaction":  {
+                                                                        "applied":  true,
+                                                                        "policy":  {
+                                                                                       "usernames":  true,
+                                                                                       "ip_mode":  "mask_all"
+                                                                                   },
+                                                                        "redacted_usernames":  0,
+                                                                        "redacted_ip_addresses":  0
+                                                                    },
+                                                      "severity_vocabulary":  {
+                                                                                  "Severity":  "documented"
+                                                                              },
+                                                      "query_window":  {
+                                                                           "from_expression":  "now-24h",
+                                                                           "to_expression":  "now",
+                                                                           "start":  "2026-11-28T09:34:10.893716Z",
+                                                                           "end":  "2026-11-29T09:34:10.893716Z",
+                                                                           "seconds":  86400.0,
+                                                                           "max_seconds":  604800,
+                                                                           "max_window":  "7d"
+                                                                       },
+                                                      "text_search":  {
+                                                                          "keywords":  [
+                                                                                           "fan",
+                                                                                           "off",
+                                                                                           "rpm"
+                                                                                       ],
+                                                                          "minimum_should_match":  null,
+                                                                          "source":  "none",
+                                                                          "ranked":  false
+                                                                      },
+                                                      "timings":  {
+                                                                      "router_ms":  1253.724,
+                                                                      "context_ms":  1.255,
+                                                                      "generator_ms":  1740.454,
+                                                                      "validate_ms":  0.481,
+                                                                      "guard_ms":  1.283,
+                                                                      "search_client_ms":  203.953,
+                                                                      "opensearch_took_ms":  193,
+                                                                      "normalise_ms":  0.221,
+                                                                      "cache_store_ms":  null,
+                                                                      "total_ms":  3204.826
+                                                                  }
+                                                  }
+                                 }
+               },
+    "session_id":  null
+}

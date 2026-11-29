@@ -83,7 +83,10 @@ def search(base_url: str, index_pattern: str, dsl_body: dict,
     if dsl_body.get("size") == 0:
         request["params"] = {"filter_path": _RESPONSE_FIELDS}
     elif isinstance(dsl_body.get("_source"), list) or dsl_body.get("_source") is False:
-        request["params"] = {"filter_path": f"{_RESPONSE_FIELDS},{_PROJECTED_HITS}"}
+        fields = f"{_RESPONSE_FIELDS},{_PROJECTED_HITS}"
+        if any(isinstance(item, dict) and "_score" in item for item in dsl_body.get("sort", [])):
+            fields += ",hits.hits._score"
+        request["params"] = {"filter_path": fields}
     try:
         resp = _get_session().post(url, **request)
     except requests.exceptions.Timeout:
