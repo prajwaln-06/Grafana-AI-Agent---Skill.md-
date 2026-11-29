@@ -156,10 +156,14 @@ def test_zero_policy_threshold_for_one_keyword(os_ctx, query):
 
 def test_prompt_examples_show_default_explicit_and_named_signal_forms(os_ctx):
     prompt = format_prompt_block(os_ctx("ilo_events"))
-    assert '{"match":{"Message":"fan off rpm"}}' in prompt
-    assert '"minimum_should_match":1' in prompt and 'minimum_should_match: 2' in prompt
-    assert 'Percentages, negatives and expressions are forbidden' in prompt
-    assert '"match_phrase":{"Message":"link down"}' in prompt and '"minimum_should_match":2' in prompt
+    assert 'Show iLO events about browser login.' in prompt
+    assert '{"match":{"Message":"browser login"}}' in prompt
+    assert 'Show iLO events that contain at least 2 of these words: ssh, login, overheating.' in prompt
+    assert '{"match":{"Message":{"query":"ssh login overheating","minimum_should_match":2}}}' in prompt
+    for rule in ("any order", "all/both/every/each", "any/either", "quoted", "named conditions",
+                 "must_not", "Percentages, negatives and expressions are forbidden"):
+        assert rule in prompt
+    assert "For 'all', use the number" not in prompt
     assert 'best matches first, ties newest first' in prompt and 'Never write _score' in prompt
     assert 'best matches first' not in format_prompt_block(os_ctx("ilo_events", limits=Limits(rank_text_matches=False)))
 

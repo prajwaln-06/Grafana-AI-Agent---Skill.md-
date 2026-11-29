@@ -183,21 +183,15 @@ def format_prompt_block(ctx: OpenSearchContext) -> str:
         "- Allowed clauses: bool(must/filter/should/must_not/minimum_should_match), term, terms, match, match_phrase "
         "(text role only, max %d chars), prefix (exact fields), range, exists. Forbidden: script, query_string, "
         "wildcard, regexp, fuzzy, nested/join queries, runtime/script fields, paging (`from`, search_after)." % lim.max_text_chars,
-        "- Use the user's own unordered search words in one match. The guard handles word forms. "
-        + ("It applies and reports the default word minimum. " if lim.text_default_msm_enabled else "")
-        + "Example for text field Message: "
-        "`{\"match\":{\"Message\":\"fan off rpm\"}}`. Use match_phrase for quoted or ordered text.",
-        "- Set match minimum_should_match only if the user specifies a minimum or asks for any, either, or all "
-        "of those words. For 'either fan or rpm', use `{\"match\":{\"Message\":"
-        "{\"query\":\"fan rpm\",\"operator\":\"or\",\"minimum_should_match\":1}}}`. For 'all', use the number "
-        "of distinct meaningful words. Keep clear exclusions in must_not.",
-        "- Write a positive integer for a requested minimum. For '2 of fan, off, rpm', set "
-        "`minimum_should_match: 2`. Percentages, negatives and expressions are forbidden. Ask for more terms "
-        "or a minimum of 1 if there are too few distinct signals.",
-        "- For named signals use a nested bool under the outer filter and one should branch per signal. "
-        "For 'both link down and power loss', use `{\"bool\":{\"should\":[{\"match_phrase\":{\"Message\":\"link down\"}},"
-        "{\"match_phrase\":{\"Message\":\"power loss\"}}],\"minimum_should_match\":2}}`. Keep time and other mandatory "
-        "conditions outside that group. A should group with no minimum requires at least one branch.",
+        "- Text inside the time filter (use the user's words): about/related to/containing words in any order "
+        "-> plain match, omit operator and minimum. Only all/both/every/each word -> match with operator and. "
+        "any/either word -> match minimum_should_match 1. At least N words -> match with integer "
+        "minimum_should_match N. Percentages, negatives and expressions are forbidden. Exact or quoted phrase "
+        "-> match_phrase. N of several named conditions -> nested bool.should, one phrase or exact filter per "
+        "condition, minimum_should_match N. Put exclusions in must_not.",
+        'Show iLO events about browser login. -> {"match":{"Message":"browser login"}}',
+        'Show iLO events that contain at least 2 of these words: ssh, login, overheating. -> '
+        '{"match":{"Message":{"query":"ssh login overheating","minimum_should_match":2}}}',
         "- Row queries: omit `aggs`; `size` <= %d (default %d). Omit sort unless requested. %s Never write _score. "
         "To count matches without rows, use `size` 0 with no `aggs`." %
         (lim.max_hits_size, lim.default_hits_size,
