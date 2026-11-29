@@ -239,7 +239,7 @@ def test_expansion_reserves_clauses_for_later_siblings(os_ctx):
 
 @pytest.mark.parametrize("limits,text", [
     (replace(Limits(), max_bool_depth=1), "fan off rpm"),
-    (replace(Limits(), max_text_chars=30), "configuration fan"),
+    (replace(Limits(), max_text_chars=22), "configuration fan"),
     (Limits(), "one two three four five six seven eight nine ten eleven"),
 ])
 def test_threshold_expansion_degrades_at_depth_text_and_branch_limits(os_ctx, limits, text):
@@ -339,7 +339,7 @@ def test_threshold_keeps_cleaned_text_when_expansion_exceeds_the_budget(os_ctx):
     (0, [], True), (1, [], False), (1, ["IPMI"], True), (2, ["IPMI", "RMCP"], True),
     (3, ["IPMI", "RMCP"], False), (2, ["IPMI", "IPMI"], False),
     (2, ["System Overheated", "System Overheating"], False),
-    (2, ["link down", "link downed"], False),
+    (2, ["link down", "links down"], False),
 ])
 def test_boolean_minimum_is_bounded_by_distinct_explicit_branches(os_ctx, minimum, phrases, accepted):
     q = {"query": {"bool": {"filter": [W], "minimum_should_match": minimum}}}
@@ -451,3 +451,25 @@ def test_empty_threshold_note_describes_the_cleaned_unordered_search(settings, o
         "keywords": ["fan", "off"], "minimum_should_match": 2, "source": "explicit", "ranked": True,
     }
     assert "ordered phrase" not in note
+
+@pytest.mark.parametrize("phrase,expected", [
+    ("link down", {"link down", "links down"}),
+    ("fan failure", {"fan failure", "fan failures"}),
+    ("port flap", {"port flap", "port flaps", "port flapped", "port flapping"}),
+    ("CRC error", {"CRC error", "CRC errors"}),
+    ("excessive flapping", {"excessive flap", "excessive flaps", "excessive flapped", "excessive flapping"}),
+])
+def test_observed_log_phrase_families(phrase, expected):
+    assert set(phrase_variants(phrase)) == expected
+
+
+def test_observed_noise_is_absent():
+    words = "failure critical controller login timeout sensor temperature connection unavailable reset calibrated degraded down error link port"
+    denied = set("failured failuring criticaled criticaling criticals controllered logined timeouted sensored temperatured connectioned unavailabled reseted calibrat calibrats degrad degrads downed downing errored erroring linked ported".split())
+    assert not denied.intersection(form for word in words.split() for form in word_forms(word))
+
+
+def test_signal_display_uses_original_inflection(os_ctx):
+    result = check(os_ctx, "ilo_events", unordered_rows("degraded link"))
+    assert result.text_search["keywords"] == ["degraded", "link"]
+    assert check(os_ctx, "ilo_events", result.query).text_search["keywords"] == ["degraded", "link"]

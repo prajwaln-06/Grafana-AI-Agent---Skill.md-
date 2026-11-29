@@ -69,6 +69,11 @@ _STOP = frozenset({
 })
 
 
+_VERBS = frozenset("fail flap overheat degrade disable enable exhaust drop retry restart reboot connect "
+                   "disconnect start stop open close detect clear reject expire lock crash abort".split())
+_INVARIANT = ("ss", "us", "is", "ics", "al", "ic", "ous", "ive", "ful", "less", "able", "ible")
+
+
 def _has_vowel(s: str) -> bool:
     return any(c in _VOWELS or c == "y" for c in s)
 
@@ -130,14 +135,8 @@ def _bases(w: str) -> list[str]:
 
 
 def _forms(b: str) -> set[str]:
-    out = {b}
+    out = {b, _plural(b)}
     consonant_y = len(b) > 1 and b[-1] == "y" and b[-2] not in _VOWELS
-    if b.endswith(("s", "x", "z", "ch", "sh")):
-        out.add(b + "es")
-    elif consonant_y:
-        out.add(b[:-1] + "ies")
-    else:
-        out.add(b + "s")
     if b.endswith("ee"):
         out |= {b + "d", b + "ing"}
     elif b.endswith("e"):
@@ -151,9 +150,31 @@ def _forms(b: str) -> set[str]:
     return out
 
 
+def _plural(base: str) -> str:
+    if base.endswith(("s", "x", "z", "ch", "sh")):
+        return base + "es"
+    if base.endswith("y") and len(base) > 1 and base[-2] not in _VOWELS:
+        return base[:-1] + "ies"
+    return base + "s"
+
+
+def _verb_base(word: str) -> str | None:
+    for base in _VERBS:
+        if word in _forms(base):
+            return base
+    if len(word) <= 5 or not word.endswith(("ed", "ing")):
+        return None
+    candidates = _bases(word)
+    if len(candidates) > 1 and candidates[0].endswith(("at", "iz")):
+        candidates.reverse()
+    return next((b for b in candidates if len(b) >= 4 and b != word and _has_vowel(b)
+                 and word in _forms(b)), None)
+
+
 def _eligible(word: str) -> bool:
     return (len(word) >= _MIN_WORD_LEN and bool(_WORD_RE.match(word))
-            and (word.islower() or word.istitle()) and word.lower() not in _STOP)
+            and (word.islower() or word.istitle()) and word.lower() not in _STOP and word.lower() != "down"
+            and not word.lower().endswith(_INVARIANT))
 
 
 @lru_cache(maxsize=2048)
@@ -163,9 +184,15 @@ def word_forms(word: str) -> tuple[str, ...]:
     if not _eligible(word):
         return (word,)
     w = word.lower()
-    forms = {w}
-    for b in _bases(w):
-        forms |= _forms(b)
+    verb = _verb_base(w)
+    if verb:
+        forms = _forms(verb)
+    elif len(w) > 5 and w.endswith(("ed", "ing")):
+        forms = {w}
+    elif w.endswith("s"):
+        forms = {w, *_bases(w)}
+    else:
+        forms = {w, _plural(w)}
     if len(forms) < 2 or len(forms) > _MAX_WORD_FORMS:
         return (word,)
     cased = {f.capitalize() if word.istitle() else f for f in forms}
@@ -174,7 +201,7 @@ def word_forms(word: str) -> tuple[str, ...]:
 
 
 def _is_inflected(word: str) -> bool:
-    return _eligible(word) and _bases(word.lower()) != [word.lower()]
+    return _eligible(word) and _verb_base(word.lower()) is not None
 
 
 def _raw_variants(text: str, cap: int) -> tuple[str, ...]:
@@ -185,7 +212,7 @@ def _raw_variants(text: str, cap: int) -> tuple[str, ...]:
     if not eligible:
         return (text,)
     inflected = [i for i in eligible if _is_inflected(parts[i])]
-    for chosen in (eligible, inflected, inflected[-1:], eligible[-1:]):
+    for chosen in (inflected or eligible, inflected[-1:], eligible[-1:]):
         if not chosen:
             continue
         n = 1
@@ -277,7 +304,8 @@ def signal_branch(path: str, keyword: str) -> dict:
     """Compile a single threshold signal, including its alternative word forms."""
     if _phrase_signal(keyword):
         return {"match_phrase": {path: keyword}}
-    return {"match": {path: {"query": " ".join(word_forms(keyword)), "operator": "or"}}}
+    forms = (keyword, *(form for form in word_forms(keyword) if form != keyword))
+    return {"match": {path: {"query": " ".join(forms), "operator": "or"}}}
 
 
 def signal_keyword(branch: object) -> tuple[str, str] | None:
