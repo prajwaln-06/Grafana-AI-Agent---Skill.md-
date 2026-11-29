@@ -61,6 +61,7 @@ class Settings(GeminiTransportSettings):
         default=None,
         description="Index registry file. None = the packaged "
                     "app/opensearch_catalog/index_registry.json.")
+    opensearch_router_fastpath_min_catalog_score: float = Field(default=10.0, ge=0, description="Minimum competing catalog score that blocks fast-path log routing.")
     opensearch_router_fastpath: bool = Field(
         default=False, description="Skip the Router for simple reads naming one registered OpenSearch family when the Prometheus catalog has no candidate.")
     opensearch_field_catalog_ttl_seconds: float = Field(default=600.0, gt=0)

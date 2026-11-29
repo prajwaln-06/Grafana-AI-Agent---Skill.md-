@@ -384,7 +384,10 @@ def _fast_opensearch_route(question: str, settings: Settings, context: PipelineC
         return None
     try:
         family = os_runtime.get_registry(settings).match_simple_read(question)
-        if family is None or catalog_search.search(catalog, question, top_n=1):
+        if family is None:
+            return None
+        competing = catalog_search.search(catalog, question, top_n=1)
+        if competing and competing[0].score >= settings.opensearch_router_fastpath_min_catalog_score:
             return None
     except Exception:
         logger.debug("OpenSearch fast-path routing unavailable; calling the Router", exc_info=True)

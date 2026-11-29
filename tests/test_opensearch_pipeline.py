@@ -281,7 +281,7 @@ def test_fast_path_requires_opt_in_unique_alias_and_no_candidate(settings, monke
     followup = pipeline.PipelineContext(previous_question="Which logs?")
     assert pipeline._fast_opensearch_route(question, enabled, followup, catalog) is None
     assert pipeline._fast_opensearch_route(question, enabled, fresh, None) is None
-    with patch.object(pipeline.catalog_search, "search", return_value=[object()]):
+    with patch.object(pipeline.catalog_search, "search", return_value=[MagicMock(score=10.0)]):
         assert pipeline._fast_opensearch_route(question, enabled, fresh, catalog) is None
     registry = runtime.get_registry(settings)
     competing = replace(registry, patterns=tuple(
@@ -381,3 +381,16 @@ def test_repair_prompt_preserves_recorded_validation_error(fixture, skill_index,
     assert calls.call_count == 3
     assert reason in calls.call_args.kwargs["prompt"]
     assert calls.call_args.kwargs["prompt"].startswith(calls.call_args_list[1].kwargs["prompt"])
+
+@pytest.mark.parametrize("question,expected", [
+    ("Show 10 controller logs from the last 6 hours", True),
+    ("list ilo events from the last 2 hours", True),
+    ("Show controller logs containing 'fan'", True),
+    ("What is the CPU utilization on node-00?", False),
+])
+def test_real_catalog_fastpath_scores(question, expected, settings):
+    from app.catalog.loader import load_catalog
+    catalog = load_catalog(Path(__file__).resolve().parents[1] / "app/catalog/catalog.json")
+    enabled = settings.model_copy(update={"opensearch_router_fastpath": True})
+    route = pipeline._fast_opensearch_route(question, enabled, pipeline.PipelineContext(), catalog)
+    assert bool(route) == expected
