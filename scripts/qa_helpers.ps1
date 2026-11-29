@@ -20,7 +20,7 @@ function _envOr([string]$name, [string]$default) {
 $script:AgentUrl = _envOr "AGENT_URL" "http://localhost:8100"
 $script:PromUrl  = _envOr "PROM_URL"  "http://localhost:9090"
 $script:OsUrl    = _envOr "OS_URL"    "http://localhost:9250"
-$script:SimUrl   = _envOr "SIM_URL"   "http://localhost:8010"
+$script:SimUrl   = _envOr "SIM_URL"   "http://localhost:8000"
 $script:Py       = _envOr "PY"        "C:\Users\csepr\Downloads\Promethues-Opensearch\.venv\Scripts\python.exe"
 $script:RawFile  = Join-Path $env:TEMP "last_agent_response.json"
 # Tables are cut to the terminal width so the VS Code terminal never wraps (and mis-redraws) them.
@@ -83,6 +83,25 @@ function _showExecution($ex) {
         Write-Host ("{0,-16}" -f "NOTE") -NoNewline -ForegroundColor Yellow; Write-Host " $($ex.metadata.text_search_note)" -ForegroundColor DarkYellow
     }
 
+    $search = $ex.metadata.text_search
+    if ($search) {
+        $words = @($search.keywords)
+        $n = $search.minimum_should_match
+        $minimum = if ($null -ne $n) { "$n of $($words.Count)" } else { "unspecified" }
+        $ranked = if ($search.ranked) { "yes" } else { "no" }
+        Write-Host "words: $($words -join ', ') | minimum: $minimum | source: $($search.source) | ranked: $ranked"
+        if ($null -ne $n) { Write-Host "A document must contain at least $n of these $($words.Count) words." }
+    }
+    $timing = @()
+    foreach ($component in 'router','generator','guard','opensearch','total') {
+        $key = if ($component -eq 'opensearch') { 'opensearch_took_ms' } else { $component + '_ms' }
+        $ms = $ex.metadata.timings.$key
+        if ($null -ne $ms) {
+            $duration = if ($ms -ge 1000) { '{0:0.0} s' -f ($ms / 1000) } else { '{0:0} ms' -f $ms }
+            $timing += "$component $duration"
+        }
+    }
+    if ($timing.Count) { Write-Host ($timing -join ' | ') }
     switch ($ex.result_type) {
         "series" {
             Write-Host "`n  Series ($($ex.series_count)):" -ForegroundColor Cyan
@@ -104,22 +123,34 @@ function _showExecution($ex) {
         }
         "hits" {
             Write-Host "`n  Rows ($($ex.hit_count) shown of $($ex.total_hits)):" -ForegroundColor Cyan
+            $hasScore = @($ex.hits | Where-Object { $null -ne $_.score }).Count -gt 0
             $ex.hits | ForEach-Object {
                 $src = if ($_.fields) { $_.fields } else { $_.resource }
                 $who = ""
                 if ($src) { foreach ($p in $src.PSObject.Properties) { if ($p.Name -match "host|Switch|Location") { $who = "$($p.Value)"; break } } }
                 $text = $_.body
                 if (-not $text -and $_.fields) { foreach ($p in $_.fields.PSObject.Properties) { if ($p.Name -match "^(Message|Body|fields\.Value)$") { $text = "$($p.Value)"; break } } }
-                [pscustomobject]@{ Time = $_.timestamp; Host = $who; Severity = $_.severity; Text = _short $text 90; Note = (_json $_.analysis) }
+                $row = [ordered]@{ Time = $_.timestamp; Host = $who; Severity = $_.severity }
+                if ($hasScore) { $row.Score = $_.score }
+                $row.Text = _short $text 120
+                $row.Note = _json $_.analysis
+                [pscustomobject]$row
             } | Format-Table -AutoSize | Out-String -Width (_w) | Write-Host
         }
     }
 }
 
-function _showEntry($e, [string]$title) {
+function _showEntry($e, [string]$title, [switch]$Compact) {
     _hdr $title
     $color = if ($e.status -eq "ok") { "Green" } else { "Red" }
     Write-Host ("{0,-16}" -f "status") -NoNewline -ForegroundColor Yellow; Write-Host " $($e.status)" -ForegroundColor $color
+    if ($e.status -eq 'datasource_unavailable') { Write-Host "DATASOURCE UNAVAILABLE: $($e.reason)" -ForegroundColor Red }
+    if ($e.status -eq 'execution_failed' -or ($e.execution.execution_status -and $e.execution.execution_status -notin @('success','empty_result'))) {
+        Write-Host "EXECUTION FAILED: $($e.execution.execution_status) $($e.execution.error)" -ForegroundColor Red
+    }
+    if ($e.metadata.repaired -or (@($e.guard_notes.applied) -like 'repaired once*')) {
+        _kv "repaired" "yes ($(@($e.guard_notes.applied) -like 'repaired once*'))"
+    }
     _kv "data source" $e.data_source
     _kv "family" $e.pattern_id
     _kv "reference" $e.reference_used
@@ -130,7 +161,14 @@ function _showEntry($e, [string]$title) {
     _kv "reason" $e.reason
     _kv "clarification" $e.clarification
     Write-Host "query:" -ForegroundColor Yellow
-    if ($e.query -is [string]) { Write-Host "  $($e.query)" -ForegroundColor White } else { Write-Host "  $(_json $e.query)" -ForegroundColor White }
+    if ($e.query -is [string]) { Write-Host "  $($e.query)" -ForegroundColor White } elseif ($Compact) {
+        Write-Host "  $(_json $e.query)" -ForegroundColor White
+    } elseif ($null -ne $e.query) {
+        foreach ($line in (($e.query | ConvertTo-Json -Depth 60) -split "[\r\n]+")) {
+            $shade = if ($line -match '"minimum_should_match"') { 'Yellow' } else { 'White' }
+            Write-Host $line -ForegroundColor $shade
+        }
+    }
     if ($e.analysis) { _kv "analysis req" (_json $e.analysis) }
     _kv "explanation" $e.explanation
     # What the deterministic guard changed or flagged (word forms added, defaults filled, warnings).
@@ -163,12 +201,30 @@ function _pretty([string]$text) {
     else { Write-Host $text }
 }
 
-function Ask-Agent([Parameter(Mandatory = $true)][string]$Question, [string]$SessionId, [switch]$Raw) {
-    $body = @{ question = $Question }
-    if ($SessionId) { $body.session_id = $SessionId }
-    _hdr "Q: $Question"
-    try { $text = _postRaw "$script:AgentUrl/api/v1/query" ($body | ConvertTo-Json -Compress) 300 }
-    catch { Write-Host "REQUEST FAILED: $(_errText $_)" -ForegroundColor Red; return }
+function Ask-Agent {
+    [CmdletBinding(DefaultParameterSetName='Live')]
+    param(
+        [Parameter(Mandatory,Position=0,ParameterSetName='Live')][string]$Question,
+        [Parameter(ParameterSetName='Live')][string]$SessionId,
+        [Parameter(Mandatory,ParameterSetName='File')][string]$FromFile,
+        [switch]$Raw, [switch]$Compact
+    )
+    if ($FromFile) {
+        _hdr "File: $FromFile"
+        $text = Get-Content -LiteralPath $FromFile -Raw -Encoding UTF8 -ErrorAction Stop
+    } else {
+        $body = @{ question = $Question }
+        if ($SessionId) { $body.session_id = $SessionId }
+        _hdr "Q: $Question"
+        try { $text = _postRaw "$script:AgentUrl/api/v1/query" ($body | ConvertTo-Json -Compress) 300 }
+        catch {
+            $response = $_.Exception.Response
+            if ($response -and [int]$response.StatusCode -eq 429) {
+                Write-Host "RATE LIMITED: retry in $($response.Headers['Retry-After']) s" -ForegroundColor Red
+            } else { Write-Host "REQUEST FAILED: $(_errText $_)" -ForegroundColor Red }
+            return
+        }
+    }
     # Save the backend's response byte-for-byte, then parse it for the readable view.
     $global:LastAgentRaw = $text
     [IO.File]::WriteAllText($script:RawFile, $text, (New-Object Text.UTF8Encoding $false))
@@ -178,9 +234,9 @@ function Ask-Agent([Parameter(Mandatory = $true)][string]$Question, [string]$Ses
     $res = $r.result
     _kv "mode" $res.mode
     if ($res.mode -eq "multi") {
-        $i = 0; foreach ($e in $res.results) { $i++; _showEntry $e "Result $i of $(@($res.results).Count)" }
+        $i = 0; foreach ($e in $res.results) { $i++; _showEntry $e "Result $i of $(@($res.results).Count)" -Compact:$Compact }
         if ($res.synthesis) { _hdr "Synthesis"; Write-Host (_json $res.synthesis) }
-    } else { _showEntry $res "Result" }
+    } else { _showEntry $res "Result" -Compact:$Compact }
     Write-Host "`nRaw backend JSON for this answer: Show-Raw   (saved byte-for-byte to $script:RawFile)" -ForegroundColor DarkGray
 }
 

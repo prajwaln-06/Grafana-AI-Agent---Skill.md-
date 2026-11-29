@@ -1,0 +1,202 @@
+﻿{
+    "result":  {
+                   "mode":  "single",
+                   "status":  "ok",
+                   "data_source":  "opensearch",
+                   "pattern_id":  "fabric_health",
+                   "reference_used":  "references/opensearch-logs/fabric-health.md",
+                   "measurement_used":  {
+                                            "type":  "raw_metric",
+                                            "name":  "non-healthy fabric components count",
+                                            "source_metrics":  [
+
+                                                               ]
+                                        },
+                   "query":  {
+                                 "query":  {
+                                               "bool":  {
+                                                            "filter":  [
+                                                                           {
+                                                                               "range":  {
+                                                                                             "@timestamp":  {
+                                                                                                                "gte":  "now-24h",
+                                                                                                                "lte":  "now"
+                                                                                                            }
+                                                                                         }
+                                                                           },
+                                                                           {
+                                                                               "bool":  {
+                                                                                            "filter":  [
+                                                                                                           {
+                                                                                                               "exists":  {
+                                                                                                                              "field":  "fields.PhysicalSubContext"
+                                                                                                                          }
+                                                                                                           }
+                                                                                                       ],
+                                                                                            "must_not":  [
+                                                                                                             {
+                                                                                                                 "terms":  {
+                                                                                                                               "fields.PhysicalSubContext.keyword":  [
+                                                                                                                                                                         "HEALTHY"
+                                                                                                                                                                     ]
+                                                                                                                           }
+                                                                                                             }
+                                                                                                         ]
+                                                                                        }
+                                                                           }
+                                                                       ]
+                                                        }
+                                           },
+                                 "aggs":  {
+                                              "by_switch":  {
+                                                                "terms":  {
+                                                                              "field":  "fields.Switch.keyword",
+                                                                              "size":  50
+                                                                          }
+                                                            }
+                                          },
+                                 "size":  0,
+                                 "track_total_hits":  true,
+                                 "timeout":  "10s"
+                             },
+                   "explanation":  "Searches for fabric health documents with a non-healthy state (abnormal severity) in the last 24 hours, grouped by switch. Excludes heartbeat documents implicitly via the abnormal severity definition.",
+                   "index":  "slingshot_crayfabrichealth-*",
+                   "guard_notes":  {
+                                       "applied":  [
+                                                       "expanded named_condition \u0027abnormal_severity\u0027 using the family\u0027s documented severity definition",
+                                                       "server-side timeout 10s added (an expired timeout is reported as a partial result)"
+                                                   ],
+                                       "warnings":  [
+
+                                                    ]
+                                   },
+                   "execution":  {
+                                     "execution_status":  "success",
+                                     "resolved_time_range":  {
+                                                                 "from_expression":  "now-24h",
+                                                                 "to_expression":  "now",
+                                                                 "start":  "2026-11-28T08:50:25.910500Z",
+                                                                 "end":  "2026-11-29T08:50:25.910500Z",
+                                                                 "seconds":  86400.0,
+                                                                 "max_seconds":  604800,
+                                                                 "max_window":  "7d"
+                                                             },
+                                     "endpoint":  "http://127.0.0.1:9250",
+                                     "fetched_at":  "2026-11-29T08:50:26.716270Z",
+                                     "result_type":  "buckets",
+                                     "buckets":  [
+                                                     {
+                                                         "key":  "x1000c4r1b0",
+                                                         "doc_count":  26
+                                                     },
+                                                     {
+                                                         "key":  "x1000c6r3b0",
+                                                         "doc_count":  19
+                                                     },
+                                                     {
+                                                         "key":  "x1000c2r7b0",
+                                                         "doc_count":  15
+                                                     },
+                                                     {
+                                                         "key":  "x1000c4r5b0",
+                                                         "doc_count":  13
+                                                     },
+                                                     {
+                                                         "key":  "x1000c3r1",
+                                                         "doc_count":  2
+                                                     },
+                                                     {
+                                                         "key":  "x1000c1r7b0",
+                                                         "doc_count":  1
+                                                     }
+                                                 ],
+                                     "bucket_count":  6,
+                                     "had_invalid_samples":  false,
+                                     "truncated":  false,
+                                     "metadata":  {
+                                                      "source":  "opensearch",
+                                                      "took_ms":  793,
+                                                      "timed_out":  false,
+                                                      "shards":  {
+                                                                     "total":  4,
+                                                                     "successful":  4,
+                                                                     "skipped":  0,
+                                                                     "failed":  0
+                                                                 },
+                                                      "partial":  false,
+                                                      "partial_reasons":  [
+
+                                                                          ],
+                                                      "count":  {
+                                                                    "value":  76,
+                                                                    "relation":  "eq",
+                                                                    "exact":  true
+                                                                },
+                                                      "aggregation":  {
+                                                                          "name":  "by_switch",
+                                                                          "approximate":  false,
+                                                                          "approximate_reasons":  [
+
+                                                                                                  ],
+                                                                          "sum_other_doc_count":  0,
+                                                                          "doc_count_error_upper_bound":  0,
+                                                                          "type":  "terms",
+                                                                          "interpretation":  {
+                                                                                                 "grouped_by":  [
+                                                                                                                    {
+                                                                                                                        "level":  1,
+                                                                                                                        "field":  "fields.Switch.keyword",
+                                                                                                                        "role":  "entity_switch"
+                                                                                                                    }
+                                                                                                                ],
+                                                                                                 "count_unit":  "documents",
+                                                                                                 "establishes":  "How many matching documents fall into each group; groups come from structured fields only (fields.Switch.keyword).",
+                                                                                                 "does_not_establish":  [
+                                                                                                                            "Message text (fields.Value) is never grouped, so these counts do not show that the same message text occurred repeatedly: repeated activity from one group is not the same as one identical message repeating.",
+                                                                                                                            "Groups are ranked by volume only. No baseline or threshold is defined for this index family, so a high count is not by itself unusual and no anomaly detection was performed."
+                                                                                                                        ],
+                                                                                                 "anomaly_detection":  {
+                                                                                                                           "performed":  false,
+                                                                                                                           "reason":  "no baseline or threshold is defined for this index family"
+                                                                                                                       }
+                                                                                             },
+                                                                          "buckets_returned":  6
+                                                                      },
+                                                      "redaction":  {
+                                                                        "applied":  true,
+                                                                        "policy":  {
+                                                                                       "usernames":  true,
+                                                                                       "ip_mode":  "mask_all"
+                                                                                   },
+                                                                        "redacted_usernames":  0,
+                                                                        "redacted_ip_addresses":  0
+                                                                    },
+                                                      "severity_vocabulary":  {
+                                                                                  "fields.PhysicalSubContext":  "observed"
+                                                                              },
+                                                      "query_window":  {
+                                                                           "from_expression":  "now-24h",
+                                                                           "to_expression":  "now",
+                                                                           "start":  "2026-11-28T08:50:25.910500Z",
+                                                                           "end":  "2026-11-29T08:50:25.910500Z",
+                                                                           "seconds":  86400.0,
+                                                                           "max_seconds":  604800,
+                                                                           "max_window":  "7d"
+                                                                       },
+                                                      "timings":  {
+                                                                      "router_ms":  4512.102,
+                                                                      "context_ms":  2.783,
+                                                                      "generator_ms":  1776.933,
+                                                                      "validate_ms":  0.216,
+                                                                      "guard_ms":  0.712,
+                                                                      "search_client_ms":  805.076,
+                                                                      "opensearch_took_ms":  793,
+                                                                      "normalise_ms":  0.205,
+                                                                      "cache_store_ms":  null,
+                                                                      "total_ms":  7124.778
+                                                                  }
+                                                  }
+                                 }
+               },
+    "session_id":  null
+}
