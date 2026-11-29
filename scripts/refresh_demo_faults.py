@@ -3,7 +3,7 @@
 Refresh fault scenarios in OpenSearch (http://127.0.0.1:9250) into today's daily indices
 with timestamps within the last 1-3 hours so that all 30 mentor demo questions have
 active fault data inside the rolling `now-24h` window, and flush the running server's
-in-memory cache (`POST http://127.0.0.1:8000/api/v1/admin/reload-skill`).
+in-memory cache (`POST http://127.0.0.1:8100/api/v1/admin/reload-skill`).
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import os
 import requests
 
 OS_URL = os.environ.get("OPENSEARCH_URL", "http://127.0.0.1:9250").rstrip("/")
-SERVER_URL = os.environ.get("AGENT_SERVER_URL", "http://127.0.0.1:8000").rstrip("/")
+SERVER_URL = os.environ.get("AGENT_SERVER_URL", "http://127.0.0.1:8100").rstrip("/")
 
 
 def iso(dt: datetime) -> str:
@@ -290,8 +290,10 @@ def main() -> None:
         resp = requests.post(f"{SERVER_URL}/api/v1/admin/reload-skill", timeout=5)
         if resp.ok:
             print("Flushed agent server result & plan caches via /api/v1/admin/reload-skill")
-    except Exception:
-        pass
+        else:
+            print(f"Warning: agent cache flush returned HTTP {resp.status_code}.")
+    except requests.RequestException as exc:
+        print(f"Warning: agent cache flush failed ({type(exc).__name__}).")
 
 
 if __name__ == "__main__":
