@@ -110,6 +110,9 @@ def pattern_ambiguity(question: str, entry: "PlanEntry", registry, aliases) -> s
       3. it declares an alias for a word in the question that the stored pattern does not interpret
          identically (a conflicting interpretation), even if it grounds nothing.
     """
+    named = query_cache.named_text_read(question)
+    if named and [p.pattern_id for p in registry.enabled_patterns if named[0] in p.routing_aliases] == [entry.pattern_id]:
+        return None
     own_items = query_cache.alias_items_for(aliases, [entry.pattern_id])
     own = dict(own_items)
     stored_sig = query_cache.build_signature(question, own_items)
@@ -325,6 +328,9 @@ class QueryPlanCache:
         """Level-2 equivalence of a new question and an entry's own question: equal in every signature
         facet, under the entry's per-family aliases. A subclass whose domain has its own vocabulary
         overrides this (the Prometheus plan cache does); everything else about lookup is shared."""
+        named = query_cache.named_text_read(question)
+        if named and named == query_cache.named_text_read(entry.question):
+            return True
         al = query_cache.alias_items_for(self.aliases, [entry.pattern_id])
         return query_cache.equivalent(query_cache.build_signature(question, al),
                                       query_cache.build_signature(entry.question, al))

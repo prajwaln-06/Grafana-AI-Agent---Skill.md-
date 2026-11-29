@@ -1095,3 +1095,30 @@ def test_documented_questions_that_lose_semantic_reuse(settings, question):
 def test_documented_questions_that_keep_semantic_reuse(settings, question):
     entry = SimpleNamespace(pattern_id="fabric_health", analysis_type="recurrence" if "recur" in question else "absence")
     assert plan_cache.pattern_ambiguity(question, entry, runtime.get_registry(settings), {}) is None
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_ilo_browser_login_paraphrase(plan_only, cluster, explicit):
+    cluster.handler = lambda *args: hits_body([{"Message": "Browser login"}])
+    entry = rows_entry("ilo_events")
+    words = {"query": "browser login", "minimum_should_match": 2} if explicit else "browser login"
+    entry["query"]["query"]["bool"]["filter"].append({"match": {"Message": words}})
+    question = "Show iLO events about browser login."
+    executed = executor.execute_contract(canon(plan_only, entry), plan_only)
+    assert executed["execution"]["metadata"]["text_search"]["source"] == ("explicit" if explicit else "default")
+    assert runtime.store_validated_plan(question, SCOPE, executed, plan_only, None) == ""
+    assert _lookup(plan_only, question).hit is not None
+    assert _lookup(plan_only, "List iLO events related to ssh login.").hit is None
+    hit = _lookup(plan_only, "List iLO events related to browser login.").hit
+    if explicit:
+        assert hit is None
+    else:
+        assert hit is not None and hit.match == "semantic"
+
+
+@pytest.mark.parametrize("name", ["CA-02-1", "CA-02-2"])
+def test_previous_paraphrase_run_used_all_words(name):
+    from pathlib import Path
+    result = json.loads((Path(__file__).parent / "fixtures/live" / (name + ".json")).read_text(
+        encoding="utf-8-sig"))["result"]
+    assert result["execution"]["metadata"]["text_search"]["source"] == "none"
+    assert '"operator": "and"' in json.dumps(result["query"])

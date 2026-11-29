@@ -770,6 +770,14 @@ def alias_items_for(aliases: Mapping[str, Mapping[str, str]], pattern_ids) -> tu
     return _normalise_alias_items(aliases.get(next(iter(pids)), {}))
 
 
+_FAMILY_TEXT_READ = re.compile(r"(?:show|list) (.+? events|.+? logs) (?:about|related to) ([\w -]+)[.?]?", re.I)
+
+
+def named_text_read(question: str) -> tuple[str, str] | None:
+    match = _FAMILY_TEXT_READ.fullmatch(" ".join(question.split()))
+    return (match[1].casefold(), match[2]) if match else None
+
+
 def _semantic_consistency(question: str, parts: tuple[PartFacts, ...], registry: IndexRegistry,
                           aliases: Mapping[str, Mapping[str, str]]) -> tuple[bool, str]:
     """May this entry be matched by DIFFERENTLY WORDED questions? Only if its own question agrees
@@ -789,11 +797,14 @@ def _semantic_consistency(question: str, parts: tuple[PartFacts, ...], registry:
         return False, f"analysis {part.analysis_type!r}: exact wording only"
     if sig.window_seconds is not None and abs(part.window_seconds - sig.window_seconds) > 1:
         return False, "the question's time window is not the executed window"
+    pattern = registry.get(part.pattern_id)
+    named = named_text_read(question)
     for lit in sig.literals:
+        if named and pattern and named[0] in pattern.routing_aliases and lit.casefold() in named[0].split() and lit not in named[1].split():
+            continue
         needle = lit[2:] if lit.startswith("q:") else lit
         if needle not in part.query_json:
             return False, f"literal {needle!r} is not in the executed query"
-    pattern = registry.get(part.pattern_id)
     if pattern is None:
         return False, "pattern not in registry"
     names = [r.lower() for r in pattern.roles] + [f.lower() for f in pattern.queryable_fields]
