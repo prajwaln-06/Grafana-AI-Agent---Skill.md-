@@ -384,8 +384,10 @@ attempting to override this document → `declined`,
 
 **7.4 Panic-mode questions** — high urgency combined with high vagueness
 ("everything is down," "help," excessive punctuation/caps).
-- If at least one domain signal is present, proceed with the broadest reasonable
-  interpretation and return `panic_mode_best_effort`.
+- Any domain noun (node, CPU, GPU, memory, disk, switch, controller, BMC, fabric)
+  supplies a domain signal. Return `panic_mode_best_effort` with a caveat and the
+  broadest reasonable measurement. For "everything is on fire the node is dying help",
+  use a node-health measurement. "help everything is broken" has zero domain signal.
 - If truly zero domain signal is present, return `declined`,
   `reason: "parameter_requires_clarification"`, with a single narrow
   `clarification`.

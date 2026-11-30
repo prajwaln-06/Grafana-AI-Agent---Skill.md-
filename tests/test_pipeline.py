@@ -1319,3 +1319,10 @@ def test_stage_scope_texts_name_only_their_own_intents():
     assert "exactly 2 result object(s)" in text and 'mode "multi"' in text
     dep = pipeline._dependent_stage_scope_text({"intent_id": "mem_avail", "reference_path": _MEM_REF})
     assert "mem_avail" in dep and _MEM_REF in dep and "never mode \"multi\"" in dep
+
+def test_panic_domain_nouns_and_zero_signal_examples(skills_root):
+    section = (skills_root / "SKILL.md").read_text(encoding="utf-8").split("**7.4 Panic-mode questions**")[1].split("**7.5")[0]
+    for word in ["node", "CPU", "GPU", "memory", "disk", "switch", "controller", "BMC", "fabric",
+                 "everything is on fire the node is dying help", "help everything is broken"]:
+        assert word in section
+    assert "panic_mode_best_effort" in section and "parameter_requires_clarification" in section
