@@ -59,7 +59,7 @@ python scripts/smoke_test_opensearch.py --check-skills      # offline: registry 
 python scripts/smoke_test_opensearch.py --queries --rows    # live: do the families and fields exist on the real cluster?
 python scripts/smoke_test_opensearch.py --examples --analyses   # live: do the examples and the five analyses work?
 python scripts/run_opensearch_30_suite.py                   # live: run 30 mentor questions + direct OpenSearch query comparison
-python scripts/manual_test_report.py test_output_all_fixed.json --strict  # verify 30/30 HTTP, status, and semantic checks
+python scripts/manual_test_report.py testlogs/mentor-answers.json --strict  # verify 30/30 HTTP, status, and semantic checks
 python run_server.py                                        # starts the service on port 8000
 curl localhost:8000/api/v1/opensearch/status                # health of the OpenSearch part
 ```
@@ -751,7 +751,7 @@ OpenSearch instance (`http://127.0.0.1:9250`):
 | LLM 503 & pipeline timeout resilience | Increased Gemini API retry attempts (`MAX_RETRIES = 5` with exponential backoff up to 16 s) and raised `pipeline_timeout_seconds` from `30.0` to `120.0` so multi-query/retry requests do not time out prematurely. | `app/llm_client.py`, `app/config.py`, `.env.example` |
 | Skill routing & 30-question intent coverage | Added explicit domain routing triggers in `skills/SKILL.md` (e.g. `j104p1`, `linkautorestartexhaustederror`, `CRON`, `hmpad`, `hmscd`, `i2c ioctl`, `leif-login03-bmc`, `IPMI`, `RMCP`) and comprehensive `Query Intent Patterns` tables across all three OpenSearch reference files while keeping field discovery 100% dynamic via `field_catalog.py`. | `skills/SKILL.md`, `skills/references/opensearch-logs/fabric-health.md`, `controller-log.md`, `ilo-events.md` |
 | Live-mapping missing-field guard & empty-result normalization (2026-11-14) | Updated `guard.py` (`_Checker.info`) to detect `.keyword` sub-fields of `missing_fields` and return a dynamic free-text fallback hint; updated `context.py` (`format_prompt_block`) to surface `missing_fields` in the runtime prompt block; updated `executor.py` so `empty_result` on `rows` queries normalizes through `normalize_search_response` (`result_type: "hits", hits: [], total_hits: 0`). | `app/opensearch_catalog/guard.py`, `app/opensearch_catalog/context.py`, `app/executor.py`, `tests/test_opensearch_manual_test_fixes.py` |
-| End-to-end 30-question verification & direct comparison | Added `scripts/run_opensearch_30_suite.py` and updated `scripts/manual_test_report.py` to support both 30- and 31-question suites. Verified **30/30** questions passing end-to-end and **30/30** matching direct OpenSearch queries. | `scripts/run_opensearch_30_suite.py`, `scripts/manual_test_report.py`, `opensearch_question_suite_fixed.json`, `test_output_all_fixed.json`, `opensearch_direct_vs_agent_comparison.json` |
+| End-to-end 30-question verification & direct comparison | Added `scripts/run_opensearch_30_suite.py` and updated `scripts/manual_test_report.py` to support both 30- and 31-question suites. Verified **30/30** questions passing end-to-end and **30/30** matching direct OpenSearch queries. | `scripts/run_opensearch_30_suite.py`, `scripts/manual_test_report.py`, `testlogs/mentor-questions.json`, `testlogs/mentor-answers.json`, `testlogs/mentor-comparison.json` |
 
 ## 20. Prometheus concept vocabulary for the plan cache (2026-11-23)
 

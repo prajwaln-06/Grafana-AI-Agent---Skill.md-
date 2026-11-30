@@ -20,7 +20,7 @@ Three result shapes come out of this module (discriminated by
   "hits"    -- normalized log documents from a plain OpenSearch search (no
                aggregation). This is what a log viewer / table wants.
 
-See HANDOFF.md's "Output contract" section for the full rationale and worked examples.
+See docs/archive/HANDOFF.md's "Output contract" section for the full rationale and worked examples.
 
 JSON-safety: every numeric value that leaves this module has already been
 sanitized -- NaN/+Inf/-Inf never reach json.dumps as bare tokens, because

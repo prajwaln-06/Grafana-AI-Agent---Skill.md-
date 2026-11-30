@@ -7,8 +7,16 @@ Prometheus and/or OpenSearch, and returns frontend-ready, chart-shaped JSON.
 
 **If you're on the frontend team, or just want the full picture (input/output
 contract, what's implemented vs. pending, how to test, how to update this
-folder later): read [`HANDOFF.md`](./HANDOFF.md) first.** This README is the
+folder later): read [`docs/archive/HANDOFF.md`](docs/archive/HANDOFF.md) first.** This README is the
 short, developer-facing "how do I run this" version.
+
+## Local simulator and agent
+
+From the simulator's compose directory, start the stack with `docker compose -f docker-compose.yml -f docker-compose.opensearch.yml up -d`. The local demo uses Prometheus on 9090, OpenSearch on 9250, and the simulator controller on 8000. In a repository PowerShell terminal, set `$env:AGENT_PORT="8100"` and run `.\.venv\Scripts\python.exe run_server.py`. Load `. .\scripts\qa_helpers.ps1` in the query terminal. [Mentor demonstration runbook](docs/MENTOR_DEMO_RUNBOOK.md)
+
+## Repository housekeeping
+
+Write generated output under `testlogs/` or the system temporary directory. Edit the existing file instead of creating fixed, versioned or timestamped copies. Keep scratch scripts in the temporary directory and out of commits. Update existing Markdown documentation. Finish each task by checking `git status --porcelain` for intended changes only.
 
 ## Before trying real questions: verify the two things that couldn't be tested from a sandbox
 
@@ -34,7 +42,7 @@ Once these pass, work through `skills/evals/regression-cases.md` — the skill
 package's own hand-authored test questions, covering routing, ambiguity,
 comparisons, panic mode, and label-fabrication prevention. That's the
 concrete, ready-made test plan; no need to invent test questions from
-scratch. `HANDOFF.md` has a fuller step-by-step testing checklist.
+scratch. `docs/archive/HANDOFF.md` has a fuller step-by-step testing checklist.
 
 ## Quickstart
 
@@ -54,15 +62,15 @@ Then:
 **PowerShell (Windows):**
 ```powershell
 # Using Invoke-RestMethod (recommended for PowerShell)
-Invoke-RestMethod -Uri http://localhost:8000/api/v1/query -Method Post -ContentType "application/json" -Body '{"question": "compare CPU utilization on node-1 and node-2 over the last hour"}'
+Invoke-RestMethod -Uri http://localhost:8100/api/v1/query -Method Post -ContentType "application/json" -Body '{"question": "compare CPU utilization on node-1 and node-2 over the last hour"}'
 
 # Or using curl.exe (call curl.exe explicitly in PowerShell to bypass the Invoke-WebRequest alias)
-curl.exe -s -X POST http://localhost:8000/api/v1/query -H "Content-Type: application/json" -d "{\"question\": \"compare CPU utilization on node-1 and node-2 over the last hour\"}"
+curl.exe -s -X POST http://localhost:8100/api/v1/query -H "Content-Type: application/json" -d "{\"question\": \"compare CPU utilization on node-1 and node-2 over the last hour\"}"
 ```
 
 **Bash / macOS / Linux:**
 ```bash
-curl -X POST http://localhost:8000/api/v1/query \
+curl -X POST http://localhost:8100/api/v1/query \
   -H 'Content-Type: application/json' \
   -d '{"question": "compare CPU utilization on node-1 and node-2 over the last hour"}'
 ```
@@ -120,7 +128,7 @@ app/
                           writes to Grafana, and only ever called from
                           run_server.py's confirmation endpoint --
                           never from pipeline.py/executor.py. See SKILL.md
-                          §12 and HANDOFF.md's "Alert Rule Creation" section.
+                          §12 and docs/archive/HANDOFF.md's "Alert Rule Creation" section.
   pipeline.py             Router -> Generator -> Validator orchestration,
                           plus partial-datasource-coverage handling (see
                           pipeline.py's module docstring).
@@ -137,8 +145,8 @@ skills/                    The observability-query-builder skill package
 tests/                     Unit + integration tests for every module above,
                             run with `python -m pytest tests -q`.
 docs/                      SKILL_AUTHOR_CONTRACT.md, SMOKE_TEST.md, NEXT_PHASE.md.
-currentstatus.md           Plain-language tour of the OpenSearch part.
-progress.md                Every decision of the OpenSearch merge, and open flags.
+docs/archive/currentstatus.md           Plain-language tour of the OpenSearch part.
+docs/archive/progress.md                Every decision of the OpenSearch merge, and open flags.
 ```
 
 ## API
@@ -160,7 +168,7 @@ is NOT executed yet — send it back as:
 {"question": "the available one, not free", "session_id": "<the returned id>"}
 ```
 
-See `HANDOFF.md` for the full, worked-example breakdown of every shape
+See `docs/archive/HANDOFF.md` for the full, worked-example breakdown of every shape
 `result` can take.
 
 ### `POST /api/v1/alerts/confirm`
@@ -185,7 +193,7 @@ success, or a 4xx/5xx with an explanatory `detail` otherwise (expired/
 unknown session → 410; session isn't a pending alert proposal → 409; feature
 disabled → 403; Grafana misconfigured → 500; Grafana unreachable/erroring →
 502; a rule with the same title/folder already exists → 409). See
-`HANDOFF.md`'s "Alert Rule Creation" section for the full flow and required
+`docs/archive/HANDOFF.md`'s "Alert Rule Creation" section for the full flow and required
 Grafana-side setup.
 
 ### `GET /healthz` / `GET /readyz`
@@ -203,7 +211,7 @@ Re-parses SKILL.md's routing table without a process restart — needed after
 adding a brand-new routing row (a new exporter, a new previously-unrouted
 domain file). Editing the *content* of an already-routed reference file
 needs no action at all — it's read fresh from disk every request. See
-`HANDOFF.md`'s "Adding new coverage" section for the full explanation of
+`docs/archive/HANDOFF.md`'s "Adding new coverage" section for the full explanation of
 which is which. It also re-reads `reviews.json` into the catalog snapshot
 (waking the refresh worker when runtime reconciliation is on; no Prometheus
 call happens on the request thread). It also drops the cached OpenSearch index
@@ -244,7 +252,7 @@ on `POST /api/v1/admin/reload-skill`.
 
 ## What's implemented vs. pending
 
-See `HANDOFF.md` for the full breakdown. Short version: the Prometheus path
+See `docs/archive/HANDOFF.md` for the full breakdown. Short version: the Prometheus path
 and the OpenSearch path are both implemented end to end. OpenSearch questions
 route to three registered log families (`fabric_health`, `controller_log`,
 `ilo_events`; see `skills/references/opensearch-logs/`), are checked by a
@@ -255,14 +263,14 @@ an event, ingest lag, "fewer switches available than expected", recurring
 faults) run as multi-step analyses. Logs from other sources, correlations
 across families or with metrics, "unusually frequent" and failed logins come
 back `unmapped`. Nothing has been verified against the real cluster yet: see
-`docs/SMOKE_TEST.md`, and `currentstatus.md` for the plain-language tour.
+`docs/SMOKE_TEST.md`, and `docs/archive/currentstatus.md` for the plain-language tour.
 
 `API_KEY` (header `X-API-Key`) and `CORS_ALLOW_ORIGINS` are enforced when set;
 with `API_KEY` unset the service is open and logs a warning at startup.
 
 Alert-rule CREATION (SKILL.md §12) is implemented end-to-end but disabled by
 default (`ALERT_RULE_CREATION_ENABLED=false`) — see `.env.example`'s
-`GRAFANA_*` block and `HANDOFF.md`'s "Alert Rule Creation" section before
+`GRAFANA_*` block and `docs/archive/HANDOFF.md`'s "Alert Rule Creation" section before
 turning it on. This does not extend to silencing, deleting, or modifying an
 existing alert, which remains fully out of scope with no exception,
 unaffected by this flag either way.

@@ -1,7 +1,7 @@
 # OpenSearch 30-Question Mentor Demonstration Manual (PowerShell)
 
 This manual provides the exact, copy-pastable PowerShell commands for demonstrating all **30 OpenSearch mentor questions** live in the Antigravity IDE terminal:
-1. **Through the AI Agent Pipeline** (`POST http://127.0.0.1:8000/api/v1/query` -> Router -> Generator -> Guard -> Canonicalizer -> Validator -> Executor -> OpenSearch).
+1. **Through the AI Agent Pipeline** (`POST http://127.0.0.1:8100/api/v1/query` -> Router -> Generator -> Guard -> Canonicalizer -> Validator -> Executor -> OpenSearch).
 2. **Expected AI-Generated OpenSearch DSL** for that question.
 3. **Direct OpenSearch Database Query** (`POST http://127.0.0.1:9250/<index>/_search`) to independently verify that the AI Agent's numbers, buckets, and rows match OpenSearch directly.
 
@@ -19,11 +19,12 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9250"
 In **Terminal 1**, run:
 ```powershell
 cd C:\Users\csepr\Downloads\Promethues-Opensearch
+$env:AGENT_PORT = "8100"
 .\.venv\Scripts\python.exe run_server.py
 ```
 Wait until you see:
 ```text
-INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO:     Uvicorn running on http://0.0.0.0:8100 (Press CTRL+C to quit)
 ```
 > **Note**: Do not click/select text inside Terminal 1 while it is running, as Windows PowerShell QuickEdit mode pauses the process until you press `Enter`.
 
@@ -37,7 +38,7 @@ function Ask-Agent([string]$Question) {
     Write-Host "`n==================================================================" -ForegroundColor Cyan
     Write-Host "AGENT PIPELINE QUESTION: $Question" -ForegroundColor Yellow
     $body = @{ question = $Question } | ConvertTo-Json
-    $resp = Invoke-RestMethod -Method POST -Uri "http://127.0.0.1:8000/api/v1/query" -ContentType "application/json" -Body $body -TimeoutSec 120
+    $resp = Invoke-RestMethod -Method POST -Uri "http://127.0.0.1:8100/api/v1/query" -ContentType "application/json" -Body $body -TimeoutSec 120
     $res = $resp.result
     if ($res.mode -eq "multi") {
         Write-Host ("Status: multi | Correlation: {0}" -f ($res.correlation | ConvertTo-Json -Compress)) -ForegroundColor Green
@@ -1716,3 +1717,8 @@ $deltas = $raw.hits.hits | ForEach-Object {
     max_seconds    = $deltas[-1]
 } | ConvertTo-Json
 ```
+
+Additional controller-log prompts from the demo guide:
+
+- Which controllers reported errors in the last 24 hours?
+- Give me a breakdown of abnormal controller log counts by node.

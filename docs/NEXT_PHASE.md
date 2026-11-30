@@ -15,8 +15,8 @@ merge.
 ## How to start the next phase
 
 Give an agent: (1) this repository, (2) this file with the **Answer:** lines
-filled in, (3) `currentstatus.md`, (4) `docs/SKILL_AUTHOR_CONTRACT.md`,
-(5) `progress.md`. Then say:
+filled in, (3) `archive/currentstatus.md`, (4) `docs/SKILL_AUTHOR_CONTRACT.md`,
+(5) `archive/progress.md`. Then say:
 
 > Implement the alerting and correlation features described in
 > `docs/NEXT_PHASE.md` using the answers filled in below. Reuse the registry,
@@ -26,7 +26,7 @@ filled in, (3) `currentstatus.md`, (4) `docs/SKILL_AUTHOR_CONTRACT.md`,
 > for each new analysis or intent, in the style of
 > `tests/test_opensearch_analysis.py` and
 > `tests/test_opensearch_mentor_questions.py`. Record every decision in
-> `progress.md` as D-xx with FLAG where the owner must confirm.
+> `archive/progress.md` as D-xx with FLAG where the owner must confirm.
 
 ## Hooks that already exist (what the next agent can reuse)
 
@@ -75,7 +75,7 @@ cross-family questions `unmapped` until this exists.
 | Time and ranking (C9-C16) | `Limits` in `context.py` (windows, env-driven), correlation parameters |
 | Output and tests (C17-C20) | `results.py` / `execution.analysis`, `tests/` fixtures (ground-truth incidents) |
 | Open confusions (A1-A15) | A3/A10 -> `recurrence` parameters and a new baseline analysis; A5/A9 -> skill files and registry `severity_semantics`; A6 -> replace the synthetic fixtures with `smoke_test_opensearch.py --save-mappings` output; A7 -> `absence` parameters (`heartbeat_interval_seconds`, `dead_after_intervals`, then `"verified": true`); A9 -> `text_ratio_shortfall.regex`; A14 -> `ingest_lag`; others -> config |
-| PDF questions (D1-D10) | D1/D2 -> `config.py`, `opensearch_client.py` (TLS options are not ported yet, progress.md F-3); D3/D4 -> registry; D5 -> skill files + new tests; D6 -> registry `time_field`; D7-D9 -> above; D8 -> registry `sensitivity` and `output_projection` |
+| PDF questions (D1-D10) | D1/D2 -> `config.py`, `opensearch_client.py` (TLS options are not ported yet, archive/progress.md F-3); D3/D4 -> registry; D5 -> skill files + new tests; D6 -> registry `time_field`; D7-D9 -> above; D8 -> registry `sensitivity` and `output_projection` |
 
 Answers already partly given by this phase (still confirm them): A7 heartbeat
 (registry placeholder 60 s x 3), A9 "n/m switches available" wording (registry

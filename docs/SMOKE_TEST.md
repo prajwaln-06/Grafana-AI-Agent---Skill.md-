@@ -30,7 +30,7 @@ Then edit `.env`:
   the performance analyser and does not answer searches.
 * Only if the cluster needs them: `OPENSEARCH_AUTH_USERNAME`,
   `OPENSEARCH_AUTH_PASSWORD`. (HTTPS with a private certificate authority is
-  not supported yet. See `progress.md` flag F-3.)
+  not supported yet. See `archive/progress.md` flag F-3.)
 
 ## 1. Offline check: does the registry match the skill files? (no network)
 

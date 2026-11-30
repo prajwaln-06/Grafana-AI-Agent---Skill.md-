@@ -249,7 +249,7 @@ query actually runs.
        executed (`ambiguous_metric`, `parameter_requires_clarification`,
        or an alert-rule proposal), nothing is executed and the FULL
        matched set is re-resolved through the ordinary flat path so the
-       whole response pauses together (the output contract -- HANDOFF.md's
+       whole response pauses together (the output contract -- docs/archive/HANDOFF.md's
        `session_id` / `result` pairing -- promises `result` carries no data
        while a clarification/confirmation is pending). That flat result is
        returned only if it still pauses or executes nothing; one that would
@@ -977,7 +977,7 @@ def _dependency_stage_failure(reason: str) -> dict:
     """Deterministic, pipeline-authored failure for a dependency-resolution
     request whose staged resolution could not be completed SAFELY. Same
     shape/status as `_package_validated`'s validation failure (the frontend
-    treats `validation_failed` exactly like `declined` -- HANDOFF.md 4.1) --
+    treats `validation_failed` exactly like `declined` -- docs/archive/HANDOFF.md 4.1) --
     deliberately NOT a silent re-resolution through the flat path, which
     would answer the dependent part with an unfiltered, every-instance
     query and present it as the answer."""
@@ -1401,7 +1401,7 @@ async def _run_dependency_aware_pipeline(question: str, matched: list[dict], pla
 
     if _contract_needs_pause(root_contract):
         # A root needs clarification or confirmation before ANYTHING may
-        # be executed (HANDOFF.md: `result` carries no data while a
+        # be executed (docs/archive/HANDOFF.md: `result` carries no data while a
         # clarification/confirmation is pending). Never partially execute
         # -- re-resolve through the ordinary flat path across the full
         # matched set so the whole response pauses together, but see this

@@ -6,10 +6,10 @@ Runs the 30 OpenSearch mentor questions (10.1 Fabric health [9], 10.2 Controller
 10.3 iLO event log [11]) against the built backend code (pipeline -> guard -> canonical ->
 validator -> executor -> analysis/correlation) AND in parallel executes the exact OpenSearch
 queries directly against OpenSearch (http://127.0.0.1:9250), then compares both outputs and
-writes the results to JSON files in the workspace root:
-  - opensearch_question_suite_fixed.json
-  - test_output_all_fixed.json
-  - opensearch_direct_vs_agent_comparison.json
+writes the results to JSON files in testlogs:
+  - mentor-questions.json
+  - mentor-answers.json
+  - mentor-comparison.json
 """
 from __future__ import annotations
 
@@ -2183,9 +2183,11 @@ def main() -> int:
         "comparisons": comparisons,
     }
 
-    out_suite = REPO / "opensearch_question_suite_fixed.json"
-    out_manual = REPO / "test_output_all_fixed.json"
-    out_comp = REPO / "opensearch_direct_vs_agent_comparison.json"
+    output_dir = REPO / "testlogs"
+    output_dir.mkdir(exist_ok=True)
+    out_suite = output_dir / "mentor-questions.json"
+    out_manual = output_dir / "mentor-answers.json"
+    out_comp = output_dir / "mentor-comparison.json"
 
     out_suite.write_text(json.dumps(suite_doc, indent=2), encoding="utf-8")
     out_manual.write_text(json.dumps(manual_doc, indent=2), encoding="utf-8")

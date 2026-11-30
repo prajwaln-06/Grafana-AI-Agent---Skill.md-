@@ -27,7 +27,7 @@ The runtime supplies the intersection of permitted registry fields and discovere
 
 For relevance ranking, the guard moves required positive text to scoring context for rows without a supplied sort and uses `[{"_score":"desc"},{"@timestamp":"desc"}]` for the shipped families. The generator cannot specify `_score`. Explicit permitted sorts take precedence. Count-only and aggregation queries keep required text in filter context. Execution reports the keywords, threshold provenance, rank status, and ordering when applied.
 
-[Guard](app/opensearch_catalog/guard.py) · [Text forms](app/opensearch_catalog/text_forms.py) · [Executor](app/executor.py)
+[Guard](../../app/opensearch_catalog/guard.py) · [Text forms](../../app/opensearch_catalog/text_forms.py) · [Executor](../../app/executor.py)
 
 ## Caches and routing
 
@@ -37,7 +37,7 @@ The agent schedules cache writes before yielding the response. The reported timi
 
 The optional Router bypass accepts a simple read verb plus one exact registered family alias or pattern ID, an optional recent time window, and an optional quoted text clause. The request must have no clarification context, the family must be enabled and unique, and a working Prometheus catalog must return zero candidates. All other requests use the Router. OpenSearch-only generation uses the compact prompt and does not enter the Prometheus candidate-expansion retry chain.
 
-[Result and plan caches](app/opensearch_catalog/runtime.py) · [Registry](app/opensearch_catalog/index_registry.json) · [Pipeline](app/pipeline.py)
+[Result and plan caches](../../app/opensearch_catalog/runtime.py) · [Registry](../../app/opensearch_catalog/index_registry.json) · [Pipeline](../../app/pipeline.py)
 
 ## Settings
 
@@ -120,4 +120,4 @@ The same 12 questions ran against live Gemini and the configured OpenSearch clus
 
 OpenSearch `took` is synthetic in the fixture. The other fixture paths had median totals of 6.212 to 4.062 ms on a cold field catalog, 4.322 to 3.923 ms on a plan hit, and 1.296 to 2.665 ms on a result hit. The live suite's sample p95 by nearest rank was 20.299 s before and 8.061 s after. These sequential runs measure the configured endpoints under the test workload. Production concurrency and sustained tail latency are unmeasured.
 
-[Feature guide](mimuum_match.md) · [Environment settings](.env.example)
+[Feature guide](../MINIMUM_MATCH.md) · [Environment settings](../../.env.example)

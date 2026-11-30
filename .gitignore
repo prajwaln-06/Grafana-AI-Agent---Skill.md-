@@ -7,3 +7,12 @@ venv/
 *.egg-info/
 .DS_Store
 .adk/
+
+.env.bak
+*.bak
+*.log
+*.patch
+testlogs/
+work/
+test_output_*.json
+opensearch_question_suite_*.json
