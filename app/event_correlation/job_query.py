@@ -166,14 +166,15 @@ def fetch_jobs(port: SearchPort, dataset: DatasetContext, event: SlingshotEvent,
     except FieldResolutionError as exc:
         return fail(exc.code, str(exc))
 
-    execution = run_search(port, entry, query, resolved_time_range={"instant": format_utc(event.event_timestamp)})
+    execution = run_search(port, entry, query, fields=fields,
+                           resolved_time_range={"instant": format_utc(event.event_timestamp)})
     if not execution.ok:
         return fail(execution.status, execution.error or "the job query could not be run",
                     execution=execution, physical_fields=fields)
     if execution.truncated:
         return fail("incomplete_results",
-                    f"the source holds more matching job documents ({execution.total}) than were returned "
-                    f"({len(execution.hits)}); a partial job list was not used",
+                    f"the job results are incomplete: {len(execution.hits)} returned, source total "
+                    f"{execution.total} ({execution.total_relation}); a partial job list was not used",
                     execution=execution, physical_fields=fields)
     docs: list[SlurmJob] = []
     for hit in execution.hits:

@@ -112,7 +112,7 @@ def fetch_events(port: SearchPort, request: EventRequest, *, registry: IndexRegi
     except (FieldResolutionError, EventQueryError) as exc:
         return fail(exc.code, str(exc))
 
-    execution = run_search(port, entry, query, resolved_time_range={
+    execution = run_search(port, entry, query, fields=fields, resolved_time_range={
         "start": format_utc(request.window_start), "end": format_utc(request.window_end)})
     if not execution.ok:
         return fail(execution.status, execution.error or "the event query could not be run",
@@ -146,6 +146,7 @@ def fetch_events(port: SearchPort, request: EventRequest, *, registry: IndexRegi
 
 class EventSelectionStatus(str, Enum):
     NO_EVENT = "no_event"
+    INCOMPLETE = "incomplete"
     SELECTED = "selected"
     NEEDS_CLARIFICATION = "needs_clarification"
 
@@ -171,7 +172,8 @@ def _identity(e: SlingshotEvent) -> tuple:
 
 def select_event(events: tuple[SlingshotEvent, ...] | list[SlingshotEvent], *,
                  truncated: bool = False) -> EventSelection:
-    """No event -> NO_EVENT. One distinct event -> SELECTED. Several -> NEEDS_CLARIFICATION: the
+    """An incomplete (truncated) result is checked first: with no candidates it is INCOMPLETE, never
+    NO_EVENT. Otherwise: no event -> NO_EVENT. One distinct event -> SELECTED. Several -> NEEDS_CLARIFICATION: the
     latest is never picked silently. Documents identical in (EventTimestamp, Switch, Port, Neighbor)
     are one event; the extra documents are kept as evidence."""
     ordered = sorted(events, key=lambda e: (_identity(e), e.source_id or ""))
@@ -179,6 +181,12 @@ def select_event(events: tuple[SlingshotEvent, ...] | list[SlingshotEvent], *,
     for e in ordered:
         groups.setdefault(_identity(e), []).append(e)
     distinct = tuple(g[0] for g in groups.values())
+    if not distinct and truncated:
+        # An incomplete result is never a definitive absence of events.
+        return EventSelection(EventSelectionStatus.INCOMPLETE, None, (), (),
+                              "The event results are incomplete (the source reported more matching documents "
+                              "than were usable), so the absence of an event cannot be concluded. Narrow the "
+                              "time window or name the port or neighbor.")
     if not distinct:
         return EventSelection(EventSelectionStatus.NO_EVENT, None, (), (),
                               "No edge-port LinkDown event matched the request.")

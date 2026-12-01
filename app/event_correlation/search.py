@@ -17,7 +17,8 @@ from typing import Any, Protocol
 from app import opensearch_client
 from app.config import Settings
 from app.event_correlation.dataset import DatasetContext
-from app.event_correlation.timeutil import format_utc
+from app.event_correlation.errors import InvalidTimestampError
+from app.event_correlation.timeutil import format_utc, parse_utc
 from app.opensearch_catalog.redaction import RedactionPolicy, safe_diagnostic
 from app.opensearch_catalog.registry import PatternEntry
 from app.opensearch_catalog.results import all_shards_failed, response_metadata
@@ -100,26 +101,137 @@ class SearchExecution:
         return self.status in OK_STATUSES
 
 
-def check_body(body: Any, entry: PatternEntry, *, max_size: int = MAX_SIZE) -> str | None:
-    """Defence in depth for the Python-built templates: only a bool/filter of term and
-    range leaves, a bounded size and an explicit `_source` list. Returns a problem or None."""
+_RANGE_BOUNDS = frozenset({"gte", "gt", "lte", "lt"})
+_MAX_FILTERS = 12
+
+
+def _base_path(path: str) -> str:
+    """The logical field behind a physical path (`Port.keyword` -> `Port`)."""
+    return path[: -len(".keyword")] if path.endswith(".keyword") else path
+
+
+def check_body(body: Any, entry: PatternEntry, *, fields: Any | None = None,
+               max_size: int = MAX_SIZE) -> str | None:
+    """Enforce the closed query template. Returns a problem description, or None if the body is
+    exactly a template this workflow may send:
+
+        {"track_total_hits": true, "size": N, "_source": <the registered projection, exactly>,
+         "sort": [{<date field>: {"order": "asc"|"desc"}}],
+         "query": {"bool": {"filter": [ {"term": {<exact field>: "<string>"}} |
+                                        {"range": {<date field>: {gte|gt|lte|lt: "<UTC timestamp>"}}} ... ]}}}
+
+    Every field path must be an approved one: with `fields` (the PhysicalFields resolved from the
+    real mapping) term paths must be resolved exact-match paths and range/sort paths resolved date
+    paths; without it, paths must at least belong to the registered pattern's queryable fields."""
     if not isinstance(body, dict):
         return "query body must be an object"
-    extra = set(body) - _ALLOWED_TOP_KEYS
-    if extra:
-        return f"unexpected top-level key(s) {sorted(extra)}"
-    size = body.get("size")
+    if set(body) != _ALLOWED_TOP_KEYS:
+        missing, extra = sorted(_ALLOWED_TOP_KEYS - set(body)), sorted(set(body) - _ALLOWED_TOP_KEYS)
+        return f"the body must have exactly the template keys (missing {missing}, unexpected {extra})"
+    if body["track_total_hits"] is not True:
+        return "track_total_hits must be true (an exact total is needed to detect incomplete results)"
+    size = body["size"]
     if isinstance(size, bool) or not isinstance(size, int) or not 1 <= size <= max_size:
         return f"size must be an integer between 1 and {max_size}"
-    if not isinstance(body.get("_source"), list):
-        return "`_source` must be an explicit field list"
-    flt = ((body.get("query") or {}).get("bool") or {}).get("filter")
-    if set((body.get("query") or {})) != {"bool"} or set(body["query"]["bool"]) != {"filter"} \
-            or not isinstance(flt, list) or not flt:
-        return "query must be a bool with a non-empty filter list"
+    if body["_source"] != list(entry.output_projection):
+        return "`_source` must be exactly the registered output projection"
+
+    if fields is not None:
+        term_ok, date_ok = set(fields.term.values()), set(fields.range.values())
+    else:
+        term_ok = date_ok = None
+
+    def term_allowed(path: str) -> bool:
+        if term_ok is not None:
+            return path in term_ok and _base_path(path) in entry.queryable_fields
+        return _base_path(path) in entry.queryable_fields
+
+    def date_allowed(path: str) -> bool:
+        if date_ok is not None:
+            return path in date_ok and path in entry.queryable_fields
+        return path in entry.queryable_fields
+
+    sort = body["sort"]
+    if not isinstance(sort, list) or len(sort) != 1 or not isinstance(sort[0], dict) or len(sort[0]) != 1:
+        return "sort must be a single {field: {order}} entry"
+    (sort_path, sort_opts), = sort[0].items()
+    if not isinstance(sort_path, str) or not date_allowed(sort_path):
+        return f"sort field {sort_path!r} is not an approved date field of the registered pattern"
+    if not isinstance(sort_opts, dict) or set(sort_opts) != {"order"} or sort_opts["order"] not in ("asc", "desc"):
+        return "sort options must be exactly {\"order\": \"asc\" or \"desc\"}"
+
+    query = body["query"]
+    if not isinstance(query, dict) or set(query) != {"bool"} or not isinstance(query["bool"], dict) \
+            or set(query["bool"]) != {"filter"}:
+        return "query must be exactly {bool: {filter: [...]}}"
+    flt = query["bool"]["filter"]
+    if not isinstance(flt, list) or not flt or len(flt) > _MAX_FILTERS:
+        return f"filter must be a list of 1 to {_MAX_FILTERS} clauses"
     for clause in flt:
-        if not isinstance(clause, dict) or len(clause) != 1 or next(iter(clause)) not in _ALLOWED_LEAVES:
+        if not isinstance(clause, dict) or len(clause) != 1:
+            return "each filter clause must have exactly one leaf"
+        (kind, spec), = clause.items()
+        if kind not in _ALLOWED_LEAVES:
             return "filter clauses may only be term or range"
+        if not isinstance(spec, dict) or len(spec) != 1:
+            return f"a {kind} clause must name exactly one field"
+        (path, value), = spec.items()
+        if not isinstance(path, str):
+            return f"a {kind} clause field must be a string"
+        if kind == "term":
+            if not term_allowed(path):
+                return f"term field {path!r} is not an approved exact-match field of the registered pattern"
+            if not isinstance(value, str) or not value.strip():
+                return f"term value for {path!r} must be a non-empty string"
+        else:
+            if not date_allowed(path):
+                return f"range field {path!r} is not an approved date field of the registered pattern"
+            if not isinstance(value, dict) or not value or set(value) - _RANGE_BOUNDS:
+                return f"range on {path!r} may only use {sorted(_RANGE_BOUNDS)}"
+            for bound in value.values():
+                try:
+                    parse_utc(bound, f"range bound on {path}")
+                except InvalidTimestampError:
+                    return f"range bound {bound!r} on {path!r} is not a UTC timestamp"
+    return None
+
+
+def _validate_response(raw: Any) -> str | None:
+    """Structural validation of a search response. A valid EMPTY response is `hits.hits == []`, or
+    (because the client's `filter_path` can drop an empty array) a missing `hits.hits` accompanied by
+    `hits.total.value == 0`. Anything else that lacks the structure is malformed, not empty."""
+    if not isinstance(raw, dict):
+        return "the search response is not an object"
+    shards = raw.get("_shards")
+    if not isinstance(shards, dict):
+        return "the search response has no `_shards` object"
+    if "timed_out" in raw and not isinstance(raw["timed_out"], bool):
+        return "`timed_out` must be a boolean"
+    hits_obj = raw.get("hits")
+    if not isinstance(hits_obj, dict):
+        return "the search response has no `hits` object"
+    total = hits_obj.get("total")
+    total_value = total.get("value") if isinstance(total, dict) else total
+    if total is not None and (isinstance(total_value, bool) or not isinstance(total_value, int) or total_value < 0):
+        return "`hits.total` is not a valid count"
+    if isinstance(total, dict) and total.get("relation") not in (None, "eq", "gte"):
+        return "`hits.total.relation` is not recognised"
+    if "hits" not in hits_obj:
+        if total_value == 0 and (not isinstance(total, dict) or total.get("relation") in (None, "eq")):
+            return None  # an exact zero total with the empty array trimmed away: a valid empty response
+        return "the search response has no `hits.hits` array and does not report an exact zero total"
+    rows = hits_obj["hits"]
+    if not isinstance(rows, list):
+        return "`hits.hits` must be an array"
+    for h in rows:
+        if not isinstance(h, dict) or not isinstance(h.get("_source"), dict):
+            return "hits must be objects with a `_source` object"
+        for key in ("_index", "_id"):
+            if key in h and not isinstance(h[key], str):
+                return f"hit `{key}` must be a string"
+    if total_value is not None and isinstance(total, dict) and total.get("relation") in (None, "eq") \
+            and total_value < len(rows):
+        return "`hits.total` is smaller than the number of rows returned"
     return None
 
 
@@ -137,7 +249,7 @@ def _now() -> str:
 
 
 def run_search(port: SearchPort, entry: PatternEntry, query: GeneratedQuery, *,
-               resolved_time_range: dict | None = None) -> SearchExecution:
+               resolved_time_range: dict | None = None, fields: Any | None = None) -> SearchExecution:
     """Execute one generated query. Never raises for source problems: they are returned as a
     non-OK status so a dependent stage can stop. An empty result is `empty_result`, not a failure."""
     policy = port.redaction_policy
@@ -157,7 +269,7 @@ def run_search(port: SearchPort, entry: PatternEntry, query: GeneratedQuery, *,
 
     if query.index_pattern != entry.index_pattern or query.pattern_id != entry.pattern_id:
         return not_run("the query's index does not match the registered pattern; nothing was queried")
-    problem = check_body(query.body, entry)
+    problem = check_body(query.body, entry, fields=fields)
     if problem:
         return not_run(f"query rejected before execution: {problem}")
 
@@ -179,23 +291,26 @@ def run_search(port: SearchPort, entry: PatternEntry, query: GeneratedQuery, *,
         msg = "Every shard failed; no results are available."
         return SearchExecution(query=executed_query, status="endpoint_error", error=msg,
                                block=block("endpoint_error", msg, meta))
-    raw_hits = (raw.get("hits") or {}).get("hits")
-    if raw_hits is None:
-        raw_hits = []
-    if not isinstance(raw_hits, list) or not all(isinstance(h, dict) and isinstance(h.get("_source"), dict)
-                                                 for h in raw_hits):
-        msg = "The search response was malformed: hits must be objects with a `_source`."
+    bad = _validate_response(raw)
+    if bad:
+        msg = f"The search response was malformed: {bad}"
         return SearchExecution(query=executed_query, status="endpoint_error", error=msg,
                                block=block("endpoint_error", msg, meta))
+    raw_hits = raw["hits"].get("hits") or []
     hits = tuple(
         SourceHit(index=h.get("_index"), id=h.get("_id"),
                   source={k: h["_source"][k] for k in entry.output_projection if k in h["_source"]})
         for h in raw_hits)
     total, relation = _total(raw)
     size = query.body["size"]
-    # Rows may be missing from what we hold if the source matched more than it returned
-    # (or, with an unknown total, if the page is full).
-    truncated = (total > len(hits)) if total is not None else len(hits) >= size
+    # The rows we hold are complete only if the source reports an EXACT total that equals them. A
+    # non-exact relation (`gte`), a larger total, or (with no total) a full page all mean rows may be missing.
+    if total is None:
+        truncated = len(hits) >= size
+    elif relation != "eq":
+        truncated = True
+    else:
+        truncated = total > len(hits)
     meta["count"] = {"value": total, "relation": relation, "exact": relation == "eq"}
     meta["rows"] = {"returned": len(hits), "matched": total, "truncated": truncated}
     status = PARTIAL if meta["partial"] else (SUCCESS if hits else EMPTY)

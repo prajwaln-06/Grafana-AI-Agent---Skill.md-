@@ -10,6 +10,7 @@ from app.event_correlation.rules import half_open_comparison
 from app.event_correlation.registry import JOBS_PATTERN_ID, get_event_registry, require_pattern
 from app.event_correlation.timeutil import parse_utc
 from tests.event_correlation_fixtures import (
+    LocalSearchAdapter,
     DS, EVENT, JOB, JOBS_INDEX, adapter, job, jobs_mapping, mapping_obj, resolution,
 )
 
@@ -281,3 +282,64 @@ def test_rows_are_projected_to_the_registered_fields_only():
     doc = {**JOB, "secret_extra": "do-not-return", "Resource": {"x": 1}}
     _, r = fetch([(JOBS_INDEX, "a", doc)])
     assert "secret_extra" not in r.execution.hits[0].source and "Resource" not in r.execution.hits[0].source
+
+
+# ---- corrections for the job stage ---------------------------------------------------------
+
+def test_job_mapping_fetch_exception_is_a_typed_failure_and_no_search_is_sent():
+    class Raising(LocalSearchAdapter):
+        def get_mapping(self, index_pattern):
+            self.mapping_requests.append(index_pattern)
+            raise TimeoutError("mapping timed out for carol@example.com")
+    a = Raising([job()])
+    r = fetch_jobs(a, DS, EV, resolution())
+    assert not r.ok and r.failure.stage == "job_query" and r.failure.code == "mapping_unavailable"
+    assert a.searches == [] and r.execution is None and r.jobs == ()
+    assert "carol@example.com" not in r.failure.message
+
+
+@pytest.mark.parametrize("raw", [
+    {"_shards": {"total": 1, "successful": 1, "failed": 0}},
+    {"_shards": {"total": 1, "successful": 1, "failed": 0}, "hits": {}},
+    {"_shards": {"total": 1, "successful": 1, "failed": 0}, "hits": {"total": {"value": 2, "relation": "eq"}}},
+    {"_shards": {"total": 1, "successful": 1, "failed": 0}, "hits": {"hits": [{"_id": "a", "_source": JOB}]}, "timed_out": 1},
+])
+def test_malformed_job_responses_fail_the_stage_instead_of_meaning_no_jobs(raw):
+    a = adapter([job()])
+    a.raw_override = raw
+    r = fetch_jobs(a, DS, EV, resolution())
+    assert not r.ok and r.failure.code == "endpoint_error" and "malformed" in r.failure.message and r.jobs == ()
+
+
+def test_valid_empty_job_response_with_trimmed_array_is_a_successful_zero_job_result():
+    a = adapter([job()])
+    a.raw_override = {"_shards": {"total": 1, "successful": 1, "failed": 0},
+                      "hits": {"total": {"value": 0, "relation": "eq"}}}
+    r = fetch_jobs(a, DS, EV, resolution())
+    assert r.ok and r.jobs == () and r.execution.status == "empty_result"
+
+
+def test_gte_total_relation_fails_the_job_stage_as_incomplete():
+    a = adapter([job()])
+    a.raw_override = {"_shards": {"total": 1, "successful": 1, "failed": 0},
+                      "hits": {"total": {"value": 1, "relation": "gte"},
+                               "hits": [{"_index": JOBS_INDEX, "_id": "a", "_source": JOB}]}}
+    r = fetch_jobs(a, DS, EV, resolution())
+    assert not r.ok and r.failure.code == "incomplete_results" and r.jobs == ()
+    assert "gte" in r.failure.message
+
+
+def test_generated_job_body_passes_the_strict_check_and_tampering_is_blocked():
+    import copy
+    from app.event_correlation.search import GeneratedQuery, check_body, run_search
+    a, r = fetch([job()], style="text_keyword")
+    body = copy.deepcopy(r.execution.query.body)
+    assert check_body(body, ENTRY, fields=r.physical_fields) is None
+    body["query"]["bool"]["filter"].append({"term": {"job_name": "x"}})        # queryable, but not resolved/approved here
+    assert "approved exact-match" in check_body(body, ENTRY, fields=r.physical_fields)
+    body2 = copy.deepcopy(r.execution.query.body)
+    body2["_source"] = body2["_source"] + ["@timestamp"]
+    q = r.execution.query
+    a2 = adapter()
+    ex = run_search(a2, ENTRY, GeneratedQuery(q.stage, q.pattern_id, q.index_pattern, body2, DS, "t"), fields=r.physical_fields)
+    assert ex.status == "not_executed" and a2.searches == []

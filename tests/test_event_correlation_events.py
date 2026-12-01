@@ -1,4 +1,5 @@
 """Batch 2: registry, physical fields, the event query skill, execution and event selection."""
+import copy
 import json
 from types import SimpleNamespace
 
@@ -15,7 +16,7 @@ from app.event_correlation.registry import (
     JOBS_PATTERN_ID, PORTSTATE_PATTERN_ID, get_event_registry, require_pattern,
 )
 from app.event_correlation.schema import SLINGSHOT_PORTSTATE
-from app.event_correlation.search import ClientSearchPort, GeneratedQuery, check_body, run_search
+from app.event_correlation.search import ClientSearchPort, GeneratedQuery, check_body, run_search, _validate_response
 from app.opensearch_catalog.registry import DEFAULT_REGISTRY_PATH, RegistryError, load_registry
 from tests.event_correlation_fixtures import DS, EVENT, adapter, event, portstate_mapping
 
@@ -243,19 +244,6 @@ def test_a_query_is_not_marked_executed_when_it_was_never_sent():
     assert ex2.status == "not_executed" and ex2.query.executed is False and a.searches == []
 
 
-@pytest.mark.parametrize("body,fragment", [
-    ({"size": 1, "_source": ["a"], "query": {"bool": {"filter": [{"term": {"a": 1}}]}}, "script_fields": {}}, "unexpected"),
-    ({"size": 0, "_source": ["a"], "query": {"bool": {"filter": [{"term": {"a": 1}}]}}}, "size"),
-    ({"size": 10_000, "_source": ["a"], "query": {"bool": {"filter": [{"term": {"a": 1}}]}}}, "size"),
-    ({"size": 1, "query": {"bool": {"filter": [{"term": {"a": 1}}]}}}, "_source"),
-    ({"size": 1, "_source": ["a"], "query": {"bool": {"filter": [{"wildcard": {"a": "*"}}]}}}, "term or range"),
-    ({"size": 1, "_source": ["a"], "query": {"bool": {"filter": []}}}, "filter"),
-    ({"size": 1, "_source": ["a"], "query": {"bool": {"filter": [{"term": {"a": 1}}], "should": []}}}, "filter"),
-])
-def test_body_check_rejects_anything_outside_the_template(body, fragment):
-    assert fragment in check_body(body, ENTRY)
-
-
 def test_empty_matching_hits_with_total_zero_stays_empty_result():
     a = adapter()
     a.raw_override = {"_shards": {"total": 1, "successful": 1, "failed": 0}, "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}
@@ -353,3 +341,221 @@ def test_selection_as_dict_keeps_source_metadata():
     d = sel(event("a")).as_dict()
     assert d["status"] == "selected" and d["event"]["source"] == {"index": "slingshot_portstate", "id": "a"}
     assert d["event"]["EventTimestamp"] == "2026-07-21T18:15:00Z" and d["event"]["Neighbor"] == "x1000c1s0b0n1h0"
+
+
+# ---- correction 1: truncation is checked before "no event" -----------------------------
+
+def test_truncated_result_with_no_candidates_is_incomplete_never_no_event():
+    s = select_event([], truncated=True)
+    assert s.status is EventSelectionStatus.INCOMPLETE and s.event is None and s.candidates == ()
+    assert "cannot be concluded" in s.message
+    assert select_event([], truncated=False).status is EventSelectionStatus.NO_EVENT
+
+
+def test_a_full_page_the_python_recheck_rejects_is_incomplete_not_no_event():
+    a = adapter()
+    junk = [{"_index": "slingshot_portstate", "_id": f"j{i}", "_source": {**EVENT, "PortState": "LinkUp"}}
+            for i in range(2)]
+    a.raw_override = {"_shards": {"total": 1, "successful": 1, "failed": 0},
+                      "hits": {"total": {"value": 9, "relation": "eq"}, "hits": junk}}
+    r = fetch_events(a, EventRequest.create(DS, START, END, max_events=2))
+    assert r.ok and r.events == () and r.truncated
+    assert select_event(r.events, truncated=r.truncated).status is EventSelectionStatus.INCOMPLETE
+
+
+# ---- correction 2: mapping-retrieval exceptions -------------------------------------------
+
+class RaisingMapping(LocalSearchAdapter):
+    def get_mapping(self, index_pattern):
+        self.mapping_requests.append(index_pattern)
+        raise ConnectionError("cluster refused connection for user bob@example.com")
+
+
+def test_mapping_fetch_exception_is_a_typed_failure_and_no_search_is_sent():
+    a = RaisingMapping([event()])
+    r = fetch_events(a, req())
+    assert not r.ok and r.failure.stage == "event_query" and r.failure.code == "mapping_unavailable"
+    assert a.searches == [] and r.execution is None and a.mapping_requests == ["slingshot_portstate"]
+    assert "bob@example.com" not in r.failure.message          # redacted like other diagnostics
+
+
+# ---- correction 3: malformed vs valid empty responses --------------------------------------
+
+OK_SHARDS = {"total": 1, "successful": 1, "failed": 0}
+
+
+def run_raw(raw):
+    a = adapter()
+    a.raw_override = raw
+    return fetch_events(a, req())
+
+
+@pytest.mark.parametrize("raw", [
+    {"_shards": OK_SHARDS},                                                          # no hits object
+    {"_shards": OK_SHARDS, "hits": []},                                              # hits not an object
+    {"_shards": OK_SHARDS, "hits": {}},                                              # no hits.hits, no total
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": 3, "relation": "eq"}}},       # rows missing but total > 0
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "gte"}}},      # zero but not exact
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "eq"}, "hits": {}}},   # hits.hits not a list
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": 0}, "hits": None}},           # null array is not an array
+    {"hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}},                 # no _shards
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": -1}, "hits": []}},            # invalid total
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": "0"}, "hits": []}},           # non-numeric total
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "weird"}, "hits": []}},
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "eq"},
+                                    "hits": [{"_id": "a", "_source": EVENT}]}},       # total smaller than rows
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": 1, "relation": "eq"}, "hits": [{"_id": 7, "_source": EVENT}]}},
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": 1, "relation": "eq"}, "hits": [{"_id": "a"}]}},
+    {"_shards": OK_SHARDS, "timed_out": "no", "hits": {"total": {"value": 0}, "hits": []}},
+    "not an object",
+])
+def test_malformed_responses_are_endpoint_errors_not_empty_results(raw):
+    r = run_raw(raw)
+    assert not r.ok and r.failure.code == "endpoint_error" and "malformed" in r.failure.message
+    assert r.execution.query.executed is True and r.events == ()
+
+
+@pytest.mark.parametrize("raw", [
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}},
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "eq"}}},   # filter_path trimmed the empty array
+    {"_shards": OK_SHARDS, "hits": {"total": 0}},
+])
+def test_valid_empty_responses_stay_empty_results(raw):
+    r = run_raw(raw)
+    assert r.ok and r.events == () and r.execution.status == "empty_result" and not r.truncated
+
+
+def test_validate_response_directly():
+    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": {"value": 0}, "hits": []}}) is None
+    assert "hits" in _validate_response({"_shards": OK_SHARDS})
+
+
+# ---- correction 4: a non-exact total relation is incomplete ---------------------------------
+
+def test_gte_relation_is_incomplete_even_when_total_equals_returned_rows():
+    a = adapter()
+    a.raw_override = {"_shards": OK_SHARDS, "hits": {"total": {"value": 1, "relation": "gte"},
+                                                     "hits": [{"_index": "slingshot_portstate", "_id": "a", "_source": EVENT}]}}
+    r = fetch_events(a, req())
+    assert r.ok and r.truncated and r.execution.truncated and r.execution.total_relation == "gte"
+    assert r.execution.block["metadata"]["count"] == {"value": 1, "relation": "gte", "exact": False}
+    assert select_event(r.events, truncated=r.truncated).status is EventSelectionStatus.NEEDS_CLARIFICATION
+
+
+def test_gte_relation_with_zero_rows_is_incomplete_not_no_event():
+    a = adapter()
+    a.raw_override = {"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "gte"}, "hits": []}}
+    r = fetch_events(a, req())
+    assert r.ok and r.truncated and r.events == ()
+    assert select_event(r.events, truncated=r.truncated).status is EventSelectionStatus.INCOMPLETE
+
+
+def test_eq_relation_with_matching_total_is_complete():
+    r = fetch_events(adapter([event()]), req())
+    assert r.execution.total_relation == "eq" and not r.truncated
+
+
+# ---- correction 5: check_body enforces the closed template ----------------------------------
+
+def valid_event_body():
+    a = adapter([event()])
+    r = fetch_events(a, req(port="x1000c1r3j100p0"))
+    return copy.deepcopy(r.execution.query.body), r.physical_fields
+
+
+def mutated(fn):
+    body, fields = valid_event_body()
+    fn(body)
+    return check_body(body, ENTRY, fields=fields)
+
+
+def test_generated_event_and_job_bodies_pass_the_strict_check():
+    body, fields = valid_event_body()
+    assert check_body(body, ENTRY, fields=fields) is None
+    assert check_body(body, ENTRY) is None          # registry-only mode accepts it too
+    for style in ("keyword", "text_keyword"):
+        r = fetch_events(adapter([event()], style=style), req())
+        assert check_body(r.execution.query.body, ENTRY, fields=r.physical_fields) is None
+
+
+@pytest.mark.parametrize("name,fn,fragment", [
+    ("extra top key", lambda b: b.update(script_fields={}), "template keys"),
+    ("missing sort", lambda b: b.pop("sort"), "template keys"),
+    ("missing track_total_hits", lambda b: b.pop("track_total_hits"), "template keys"),
+    ("track_total_hits false", lambda b: b.update(track_total_hits=False), "track_total_hits"),
+    ("track_total_hits int", lambda b: b.update(track_total_hits=1000), "track_total_hits"),
+    ("size zero", lambda b: b.update(size=0), "size"),
+    ("size huge", lambda b: b.update(size=10_000), "size"),
+    ("size bool", lambda b: b.update(size=True), "size"),
+    ("source subset", lambda b: b.update(_source=b["_source"][:-1]), "_source"),
+    ("source superset", lambda b: b.update(_source=b["_source"] + ["Secret"]), "_source"),
+    ("source reordered", lambda b: b.update(_source=list(reversed(b["_source"]))), "_source"),
+    ("source true", lambda b: b.update(_source=True), "_source"),
+    ("sort on keyword field", lambda b: b.update(sort=[{"Port": {"order": "asc"}}]), "sort field"),
+    ("sort on ingest time", lambda b: b.update(sort=[{"@timestamp": {"order": "asc"}}]), "sort field"),
+    ("sort on unknown field", lambda b: b.update(sort=[{"nope": {"order": "asc"}}]), "sort field"),
+    ("sort two keys", lambda b: b.update(sort=[{"EventTimestamp": {"order": "asc"}}, {"Port": {"order": "asc"}}]), "single"),
+    ("sort bad order", lambda b: b.update(sort=[{"EventTimestamp": {"order": "sideways"}}]), "order"),
+    ("sort extra option", lambda b: b.update(sort=[{"EventTimestamp": {"order": "asc", "missing": "_first"}}]), "order"),
+    ("sort script", lambda b: b.update(sort=[{"_script": {"order": "asc"}}]), "sort field"),
+    ("query not bool", lambda b: b.update(query={"match_all": {}}), "bool"),
+    ("bool with must", lambda b: b["query"]["bool"].update(must=[]), "bool"),
+    ("bool with should", lambda b: b["query"]["bool"].update(should=[]), "bool"),
+    ("empty filter", lambda b: b["query"]["bool"].update(filter=[]), "filter"),
+    ("filter not list", lambda b: b["query"]["bool"].update(filter={"term": {}}), "filter"),
+    ("too many filters", lambda b: b["query"]["bool"].update(filter=b["query"]["bool"]["filter"] * 5), "filter"),
+    ("nested bool in filter", lambda b: b["query"]["bool"]["filter"].append({"bool": {"filter": []}}), "term or range"),
+    ("wildcard leaf", lambda b: b["query"]["bool"]["filter"].append({"wildcard": {"Port": "*"}}), "term or range"),
+    ("clause two leaves", lambda b: b["query"]["bool"]["filter"].append(
+        {"term": {"Port": "x"}, "range": {"EventTimestamp": {"gte": "2026-07-21T18:00:00Z"}}}), "exactly one leaf"),
+    ("term two fields", lambda b: b["query"]["bool"]["filter"].append({"term": {"Port": "x", "PortType": "edge"}}), "one field"),
+    ("term on unapproved field", lambda b: b["query"]["bool"]["filter"].append({"term": {"Secret": "x"}}), "approved exact-match"),
+    ("term on switch (not resolved)", lambda b: b["query"]["bool"]["filter"].append({"term": {"Switch": "x"}}), "approved exact-match"),
+    ("term on ingest time", lambda b: b["query"]["bool"]["filter"].append({"term": {"@timestamp": "x"}}), "approved exact-match"),
+    ("term on date field", lambda b: b["query"]["bool"]["filter"].append({"term": {"EventTimestamp": "x"}}), "approved exact-match"),
+    ("term value dict", lambda b: b["query"]["bool"]["filter"].append({"term": {"Port": {"value": "x"}}}), "non-empty string"),
+    ("term value int", lambda b: b["query"]["bool"]["filter"].append({"term": {"Port": 5}}), "non-empty string"),
+    ("term value list", lambda b: b["query"]["bool"]["filter"].append({"term": {"Port": ["a"]}}), "non-empty string"),
+    ("term value empty", lambda b: b["query"]["bool"]["filter"].append({"term": {"Port": " "}}), "non-empty string"),
+    ("term with keyword suffix not resolved", lambda b: b["query"]["bool"]["filter"].append({"term": {"Port.keyword": "x"}}), "approved exact-match"),
+    ("range on keyword field", lambda b: b["query"]["bool"]["filter"].append({"range": {"Port": {"gte": "2026-07-21T18:00:00Z"}}}), "approved date"),
+    ("range on ingest time", lambda b: b["query"]["bool"]["filter"].append({"range": {"@timestamp": {"gte": "2026-07-21T18:00:00Z"}}}), "approved date"),
+    ("range format option", lambda b: b["query"]["bool"]["filter"].append({"range": {"EventTimestamp": {"gte": "2026-07-21T18:00:00Z", "format": "epoch_millis"}}}), "may only use"),
+    ("range time_zone option", lambda b: b["query"]["bool"]["filter"].append({"range": {"EventTimestamp": {"gte": "2026-07-21T18:00:00Z", "time_zone": "+05:30"}}}), "may only use"),
+    ("range empty", lambda b: b["query"]["bool"]["filter"].append({"range": {"EventTimestamp": {}}}), "may only use"),
+    ("range bound date math", lambda b: b["query"]["bool"]["filter"].append({"range": {"EventTimestamp": {"gte": "now-7d"}}}), "UTC timestamp"),
+    ("range bound naive", lambda b: b["query"]["bool"]["filter"].append({"range": {"EventTimestamp": {"gte": "2026-07-21T18:00:00"}}}), "UTC timestamp"),
+    ("range bound non-UTC", lambda b: b["query"]["bool"]["filter"].append({"range": {"EventTimestamp": {"gte": "2026-07-21T18:00:00+05:30"}}}), "UTC timestamp"),
+    ("range bound number", lambda b: b["query"]["bool"]["filter"].append({"range": {"EventTimestamp": {"gte": 1}}}), "UTC timestamp"),
+])
+def test_check_body_rejects_everything_outside_the_template(name, fn, fragment):
+    problem = mutated(fn)
+    assert problem is not None and fragment in problem, (name, problem)
+
+
+def test_check_body_rejects_non_object_and_wrong_type_nodes():
+    body, fields = valid_event_body()
+    assert "object" in check_body([], ENTRY, fields=fields)
+    body["query"]["bool"]["filter"].append("term")
+    assert "exactly one leaf" in check_body(body, ENTRY, fields=fields)
+
+
+def test_resolved_paths_are_enforced_for_text_keyword_mappings():
+    r = fetch_events(adapter([event()], style="text_keyword"), req())
+    body, fields = copy.deepcopy(r.execution.query.body), r.physical_fields
+    assert check_body(body, ENTRY, fields=fields) is None
+    body["query"]["bool"]["filter"].append({"term": {"Port": "x"}})        # raw text field, not the keyword path
+    assert "approved exact-match" in check_body(body, ENTRY, fields=fields)
+
+
+def test_tampered_body_is_never_sent_and_never_marked_executed():
+    a = adapter([event()])
+    r0 = fetch_events(a, req())
+    q = r0.execution.query
+    body = copy.deepcopy(q.body)
+    body["query"]["bool"]["filter"].append({"term": {"Secret": "x"}})
+    a2 = adapter()
+    ex = run_search(a2, ENTRY, GeneratedQuery(q.stage, q.pattern_id, q.index_pattern, body, DS, "tampered"),
+                    fields=r0.physical_fields)
+    assert ex.status == "not_executed" and ex.query.executed is False and a2.searches == []
+    assert "approved exact-match" in ex.error

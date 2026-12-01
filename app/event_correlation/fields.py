@@ -14,6 +14,7 @@ from typing import Mapping
 from app.event_correlation.errors import EventCorrelationError
 from app.event_correlation.schema import fields_for
 from app.opensearch_catalog.field_catalog import OP_RANGE, OP_TERM, build_field_catalog
+from app.opensearch_catalog.redaction import safe_diagnostic
 from app.opensearch_catalog.registry import PatternEntry
 
 
@@ -28,7 +29,13 @@ class MappingUnavailableError(FieldResolutionError):
 def fetch_physical_fields(port, source: str, entry: PatternEntry, *, exact: tuple[str, ...],
                           dates: tuple[str, ...]) -> "PhysicalFields":
     """Fetch the real mapping through the port and resolve; a failed fetch is an error, not a guess."""
-    mapping = port.get_mapping(entry.index_pattern)
+    try:
+        mapping = port.get_mapping(entry.index_pattern)
+    except Exception as exc:  # noqa: BLE001 -- any adapter failure is a typed mapping failure
+        policy = getattr(port, "redaction_policy", None)
+        detail = safe_diagnostic(str(exc), policy) if policy is not None else type(exc).__name__
+        raise MappingUnavailableError(f"fetching the mapping for {entry.index_pattern!r} failed ({detail}); "
+                                      f"physical field names were not assumed") from exc
     if mapping is None:
         raise MappingUnavailableError(f"the mapping for {entry.index_pattern!r} could not be fetched; "
                                       f"physical field names were not assumed")
