@@ -33,7 +33,14 @@ def parse_utc(value: Any, field: str = "timestamp") -> datetime:
 
 
 def format_utc(dt: datetime) -> str:
-    """Render as `YYYY-MM-DDTHH:MM:SSZ` (fractional seconds kept only if present)."""
+    """Render as `YYYY-MM-DDTHH:MM:SSZ` (fractional seconds kept only if present).
+
+    Like `parse_utc`, rejects naive and non-UTC datetimes; it never assumes local time.
+    """
+    if not isinstance(dt, datetime):
+        raise InvalidTimestampError(f"expected a datetime, got {dt!r}")
+    if dt.tzinfo is None or dt.utcoffset() != timedelta(0):
+        raise InvalidTimestampError(f"datetime must be timezone-aware UTC, got {dt!r}")
     dt = dt.astimezone(timezone.utc)
     base = dt.strftime("%Y-%m-%dT%H:%M:%S")
     if dt.microsecond:

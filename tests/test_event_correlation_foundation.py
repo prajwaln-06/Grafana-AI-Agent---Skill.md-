@@ -44,6 +44,24 @@ def test_parse_utc_rejects_naive_non_utc_and_garbage(bad):
         parse_utc(bad)
 
 
+def test_format_utc_rejects_naive_datetime():
+    with pytest.raises(InvalidTimestampError):
+        format_utc(datetime(2026, 7, 21, 18, 15))
+
+
+def test_format_utc_rejects_non_utc_datetime():
+    ist = timezone(timedelta(hours=5, minutes=30))
+    with pytest.raises(InvalidTimestampError):
+        format_utc(datetime(2026, 7, 21, 18, 15, tzinfo=ist))
+    with pytest.raises(InvalidTimestampError):
+        format_utc("2026-07-21T18:15:00Z")
+
+
+def test_format_utc_accepts_aware_utc():
+    assert format_utc(datetime(2026, 7, 21, 18, 15, tzinfo=timezone.utc)) == "2026-07-21T18:15:00Z"
+    assert format_utc(datetime(2026, 7, 21, 18, 15, tzinfo=timezone(timedelta(0)))) == "2026-07-21T18:15:00Z"
+
+
 def test_format_roundtrip_and_fractional_seconds():
     assert format_utc(dt("2026-07-21T18:15:00Z")) == "2026-07-21T18:15:00Z"
     assert format_utc(dt("2026-07-21T18:15:00.5Z")) == "2026-07-21T18:15:00.5Z"
@@ -139,10 +157,10 @@ def test_job_identity_is_server_and_job_id():
     assert other.identity != j.identity
 
 
-def test_job_numeric_id_is_normalised_to_string():
-    assert SlurmJob.from_source({**JOB, "job_id": 38646}, DS).job_id == "38646"
-    with pytest.raises(InvalidRecordError):
-        SlurmJob.from_source({**JOB, "job_id": True}, DS)
+@pytest.mark.parametrize("bad", [38646, 38646.0, True, None, ["38646"], ""])
+def test_job_id_must_be_a_string_numeric_is_rejected_not_coerced(bad):
+    with pytest.raises(InvalidRecordError, match="job_id"):
+        SlurmJob.from_source({**JOB, "job_id": bad}, DS)
 
 
 @pytest.mark.parametrize("field", ["server_name", "job_id", "geoname", "start_time", "end_time"])
@@ -259,3 +277,36 @@ def test_schema_covers_exactly_the_documented_fields():
                                       "valid_from", "valid_until"}
     schema.require_known_fields("slingshot_portstate", ["Port", "Neighbor"])
     assert schema.lookup_field("slingshot_portstate", "EventTimestamp").unit == "UTC ISO-8601"
+
+
+# ---- exact-match semantics --------------------------------------------------------
+
+def test_exact_match_fields_follow_the_documented_rules():
+    em = schema.exact_match_fields
+    assert set(em("slingshot_portstate")) == {"Port", "PortType", "Neighbor", "PortState"}
+    assert set(em("slurm_jobs-*")) == {"server_name", "job_id", "geoname"}
+    assert set(em(schema.PORT_METRIC)) == {"location"}
+    assert set(em(schema.TOPOLOGY)) == {"cluster", "neighbor", "node_geoname", "slurm_server"}
+
+
+def test_non_matched_fields_are_not_exact_match():
+    for src, f in [("slingshot_portstate", "Switch"), ("slingshot_portstate", "EventTimestamp"),
+                   ("slurm_jobs-*", "start_time"), (schema.PORT_METRIC, "switch"),
+                   (schema.PORT_METRIC, "value"), (schema.TOPOLOGY, "slurm_node")]:
+        spec = schema.lookup_field(src, f)
+        assert not spec.exact_match and spec.exact_match_rule is None
+
+
+def test_every_exact_match_field_names_its_rule():
+    for src in schema.sources():
+        for spec in schema.fields_for(src):
+            assert spec.exact_match == (spec.exact_match_rule is not None)
+    assert "location" in schema.lookup_field(schema.PORT_METRIC, "location").exact_match_rule
+
+
+def test_dictionary_makes_no_physical_mapping_claims():
+    from dataclasses import fields
+    names = {f.name for f in fields(schema.FieldSpec)}
+    assert names == {"name", "type", "unit", "note", "exact_match", "exact_match_rule"}
+    for src in schema.sources():
+        assert not any(".keyword" in s.name for s in schema.fields_for(src))

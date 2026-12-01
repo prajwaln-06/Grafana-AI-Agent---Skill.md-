@@ -201,10 +201,6 @@ class SlurmJob:
         if not isinstance(doc, Mapping):
             raise InvalidRecordError(f"{what}: expected an object, got {type(doc).__name__}")
         _check_scope(dataset, record_scope, what)
-        job_id = doc.get("job_id")
-        if isinstance(job_id, int) and not isinstance(job_id, bool):
-            job_id = str(job_id)  # the document shows a string id; a numeric id is normalised to it
-            doc = {**doc, "job_id": job_id}
         nodes = doc.get("nodes_assigned")
         if nodes is None:
             nodes_t: tuple[str, ...] = ()
