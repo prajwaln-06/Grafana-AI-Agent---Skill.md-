@@ -1,0 +1,132 @@
+{
+  "registry_version": "1",
+  "patterns": [
+    {
+      "pattern_id": "slingshot_portstate",
+      "index_pattern": "slingshot_portstate",
+      "domain_reference": "references/opensearch-logs/slingshot-portstate.md",
+      "enabled": true,
+      "description": "Slingshot port-state events (used by the dedicated event_correlation workflow)",
+      "time_field": "EventTimestamp",
+      "display_time_fields": [
+        "TimeStamp",
+        "@timestamp"
+      ],
+      "max_window": "7d",
+      "roles": {
+        "entity_switch": [
+          "Switch"
+        ],
+        "entity_port": [
+          "Port"
+        ],
+        "entity_neighbor": [
+          "Neighbor"
+        ],
+        "port_type": [
+          "PortType"
+        ],
+        "port_state": [
+          "PortState"
+        ]
+      },
+      "queryable_fields": [
+        "Switch",
+        "Port",
+        "PortType",
+        "Neighbor",
+        "PortState",
+        "EventTimestamp"
+      ],
+      "groupable_fields": [
+        "Switch",
+        "Port",
+        "PortType",
+        "Neighbor",
+        "PortState"
+      ],
+      "never_group": [],
+      "output_projection": [
+        "Switch",
+        "Port",
+        "PortType",
+        "Neighbor",
+        "PortState",
+        "EventTimestamp",
+        "TimeStamp",
+        "@timestamp"
+      ],
+      "sensitivity": {
+        "level": "internal",
+        "redact_text_fields": false,
+        "redaction_note": "Synthetic exercise data; hardware identifiers only. Standard result redaction still applies to any user-facing string."
+      },
+      "known_caveats": []
+    },
+    {
+      "pattern_id": "slurm_jobs",
+      "index_pattern": "slurm_jobs-*",
+      "domain_reference": "references/opensearch-logs/slurm-jobs.md",
+      "enabled": true,
+      "description": "Slurm job documents, one per node location (used by the dedicated event_correlation workflow)",
+      "time_field": "start_time",
+      "display_time_fields": [
+        "@timestamp"
+      ],
+      "max_window": "7d",
+      "roles": {
+        "entity_server": [
+          "server_name"
+        ],
+        "entity_job": [
+          "job_id"
+        ],
+        "entity_node_location": [
+          "geoname"
+        ],
+        "job_state": [
+          "job_state"
+        ]
+      },
+      "queryable_fields": [
+        "server_name",
+        "job_id",
+        "job_name",
+        "nodes_assigned",
+        "geoname",
+        "geolocation",
+        "start_time",
+        "end_time",
+        "job_state",
+        "exit_code"
+      ],
+      "groupable_fields": [
+        "server_name",
+        "job_id",
+        "geoname",
+        "job_state",
+        "exit_code"
+      ],
+      "never_group": [],
+      "output_projection": [
+        "server_name",
+        "job_id",
+        "job_name",
+        "nodes_assigned",
+        "geoname",
+        "geolocation",
+        "start_time",
+        "end_time",
+        "job_state",
+        "exit_code",
+        "@timestamp"
+      ],
+      "sensitivity": {
+        "level": "internal",
+        "redact_text_fields": false,
+        "redaction_note": "Synthetic exercise data. Standard result redaction still applies to any user-facing string."
+      },
+      "known_caveats": []
+    }
+  ]
+}

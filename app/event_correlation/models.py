@@ -363,10 +363,41 @@ class TopologyResolution:
 
 
 @dataclass(frozen=True)
+class StageFailure:
+    """A dependent stage could not be completed. Distinct from a valid empty result."""
+    stage: str
+    code: str
+    message: str
+
+    def as_dict(self) -> dict:
+        return {"stage": self.stage, "code": self.code, "message": self.message}
+
+
+@dataclass(frozen=True)
 class JobEvidence:
+    """One deduplicated job `(server_name, job_id)` that overlaps the event.
+
+    `job` is the representative document; `documents` are every matching document
+    (one per node location in the source) so the supporting evidence is kept."""
     job: SlurmJob
     comparison: TimeComparison
     duplicate_documents: int = 1
+    documents: tuple[SlurmJob, ...] = ()
+    matched_geoname: str | None = None
+    inconsistent_fields: tuple[str, ...] = ()
+    slurm_node_listed: bool | None = None  # informational: mapped slurm_node in nodes_assigned; not a matching rule
+
+    def as_dict(self) -> dict:
+        return {
+            "identity": {"server_name": self.job.server_name, "job_id": self.job.job_id},
+            "assessment": "potentially_affected",
+            "job": self.job.as_dict(), "matched_geoname": self.matched_geoname,
+            "time_comparison": self.comparison.as_dict(),
+            "duplicate_documents": self.duplicate_documents,
+            "source": [{"index": d.source_index, "id": d.source_id, "geoname": d.geoname} for d in self.documents],
+            "inconsistent_fields": list(self.inconsistent_fields),
+            "slurm_node_listed_in_nodes_assigned": self.slurm_node_listed,
+        }
 
 
 @dataclass(frozen=True)
