@@ -212,7 +212,9 @@ def _validate_response(raw: Any) -> str | None:
         return "the search response has no `hits` object"
     total = hits_obj.get("total")
     total_value = total.get("value") if isinstance(total, dict) else total
-    if total is not None and (isinstance(total_value, bool) or not isinstance(total_value, int) or total_value < 0):
+    if total is None:
+        return "the search response has no `hits.total` (the query requires an exact total)"
+    if isinstance(total_value, bool) or not isinstance(total_value, int) or total_value < 0:
         return "`hits.total` is not a valid count"
     if isinstance(total, dict) and total.get("relation") not in (None, "eq", "gte"):
         return "`hits.total.relation` is not recognised"
@@ -229,8 +231,8 @@ def _validate_response(raw: Any) -> str | None:
         for key in ("_index", "_id"):
             if key in h and not isinstance(h[key], str):
                 return f"hit `{key}` must be a string"
-    if total_value is not None and isinstance(total, dict) and total.get("relation") in (None, "eq") \
-            and total_value < len(rows):
+    exact = not isinstance(total, dict) or total.get("relation") in (None, "eq")   # a scalar total is exact
+    if exact and total_value < len(rows):
         return "`hits.total` is smaller than the number of rows returned"
     return None
 

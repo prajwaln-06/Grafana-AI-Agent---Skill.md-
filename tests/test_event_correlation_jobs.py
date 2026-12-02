@@ -343,3 +343,19 @@ def test_generated_job_body_passes_the_strict_check_and_tampering_is_blocked():
     a2 = adapter()
     ex = run_search(a2, ENTRY, GeneratedQuery(q.stage, q.pattern_id, q.index_pattern, body2, DS, "t"), fields=r.physical_fields)
     assert ex.status == "not_executed" and a2.searches == []
+
+
+def test_job_response_without_a_total_or_with_an_understated_scalar_total_fails_the_stage():
+    shards = {"total": 1, "successful": 1, "failed": 0}
+    row = {"_index": JOBS_INDEX, "_id": "a", "_source": JOB}
+    for raw in ({"_shards": shards, "hits": {"hits": []}},
+                {"_shards": shards, "hits": {"hits": [row]}},
+                {"_shards": shards, "hits": {"total": 0, "hits": [row]}}):
+        a = adapter([job()])
+        a.raw_override = raw
+        r = fetch_jobs(a, DS, EV, resolution())
+        assert not r.ok and r.failure.code == "endpoint_error" and "malformed" in r.failure.message and r.jobs == ()
+    a = adapter([job()])
+    a.raw_override = {"_shards": shards, "hits": {"total": 1, "hits": [row]}}
+    ok = fetch_jobs(a, DS, EV, resolution())
+    assert ok.ok and len(ok.jobs) == 1

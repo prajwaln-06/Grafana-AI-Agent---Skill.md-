@@ -407,6 +407,12 @@ def run_raw(raw):
     {"_shards": OK_SHARDS, "hits": {"total": {"value": 1, "relation": "eq"}, "hits": [{"_id": 7, "_source": EVENT}]}},
     {"_shards": OK_SHARDS, "hits": {"total": {"value": 1, "relation": "eq"}, "hits": [{"_id": "a"}]}},
     {"_shards": OK_SHARDS, "timed_out": "no", "hits": {"total": {"value": 0}, "hits": []}},
+    {"_shards": OK_SHARDS, "hits": {"hits": []}},                                    # empty array but no total
+    {"_shards": OK_SHARDS, "hits": {"total": None, "hits": []}},                     # null total
+    {"_shards": OK_SHARDS, "hits": {"hits": [{"_id": "a", "_source": EVENT}]}},      # rows but no total
+    {"_shards": OK_SHARDS, "hits": {"total": 0, "hits": [{"_id": "a", "_source": EVENT}]}},   # scalar total < rows
+    {"_shards": OK_SHARDS, "hits": {"total": 1, "hits": [{"_id": "a", "_source": EVENT},
+                                                         {"_id": "b", "_source": EVENT}]}},
     "not an object",
 ])
 def test_malformed_responses_are_endpoint_errors_not_empty_results(raw):
@@ -559,3 +565,38 @@ def test_tampered_body_is_never_sent_and_never_marked_executed():
                     fields=r0.physical_fields)
     assert ex.status == "not_executed" and ex.query.executed is False and a2.searches == []
     assert "approved exact-match" in ex.error
+
+
+# ---- review: total is required, and scalar totals are exact -----------------------------------
+
+def test_missing_total_is_malformed_even_with_an_empty_array():
+    for raw in ({"_shards": OK_SHARDS, "hits": {"hits": []}},
+                {"_shards": OK_SHARDS, "hits": {"total": None, "hits": []}}):
+        problem = _validate_response(raw)
+        assert problem and "hits.total" in problem
+        r = run_raw(raw)
+        assert not r.ok and r.failure.code == "endpoint_error" and r.events == ()
+
+
+def test_scalar_total_is_exact_and_must_cover_the_returned_rows():
+    row = {"_index": "slingshot_portstate", "_id": "a", "_source": EVENT}
+    assert "smaller" in _validate_response({"_shards": OK_SHARDS, "hits": {"total": 0, "hits": [row]}})
+    assert "smaller" in _validate_response({"_shards": OK_SHARDS, "hits": {"total": 1, "hits": [row, {**row, "_id": "b"}]}})
+    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": 1, "hits": [row]}}) is None
+    r = run_raw({"_shards": OK_SHARDS, "hits": {"total": 1, "hits": [row]}})
+    assert r.ok and len(r.events) == 1 and not r.truncated and r.execution.total_relation == "eq"
+
+
+def test_scalar_total_larger_than_rows_is_truncated():
+    row = {"_index": "slingshot_portstate", "_id": "a", "_source": EVENT}
+    r = run_raw({"_shards": OK_SHARDS, "hits": {"total": 3, "hits": [row]}})
+    assert r.ok and r.truncated
+
+
+def test_trimmed_array_is_valid_only_with_an_exact_zero_total():
+    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "eq"}}}) is None
+    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": {"value": 0}}}) is None
+    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": 0}}) is None
+    assert _validate_response({"_shards": OK_SHARDS, "hits": {}}) is not None
+    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "gte"}}}) is not None
+    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": 2}}) is not None
