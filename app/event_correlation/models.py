@@ -407,9 +407,39 @@ class MetricEvidence:
     elevated: bool
 
 
+class CorrelationStatus(str, Enum):
+    """Overall outcome of one correlation run. Only COMPLETED carries correlation findings."""
+    COMPLETED = "completed"
+    NO_EVENT = "no_event"
+    NEEDS_CLARIFICATION = "needs_clarification"
+    INCOMPLETE = "incomplete"
+    TOPOLOGY_UNRESOLVED = "topology_unresolved"
+    STAGE_FAILED = "stage_failed"
+
+
+@dataclass(frozen=True)
+class StageRecord:
+    """What happened in one stage. `outcome` keeps an empty finding apart from a failure:
+    completed | completed_empty | needs_clarification | incomplete | unresolved | failed | not_run.
+    `executed` says whether a data source was actually called (None for a non-source stage)."""
+    stage: str
+    outcome: str
+    detail: str = ""
+    code: str | None = None
+    executed: bool | None = None
+
+    def as_dict(self) -> dict:
+        return {"stage": self.stage, "outcome": self.outcome, "detail": self.detail, "code": self.code,
+                "executed": self.executed}
+
+
 @dataclass(frozen=True)
 class CorrelationResult:
-    """Skeleton of the final result; populated by later batches."""
+    """The final structured result of one correlation run (built by `correlate.correlate`).
+
+    Findings (`jobs`, `metric_evidence`, `assessment`) are populated only for COMPLETED. If a required
+    stage failed, or the event/topology could not be settled, they are empty and `failure` / `message`
+    say why: partial findings are never presented."""
     status: str
     dataset: DatasetContext
     event: SlingshotEvent | None = None
@@ -421,3 +451,14 @@ class CorrelationResult:
     limitations: tuple[str, ...] = ()
     failed_stage: str | None = None
     message: str = ""
+    # --- populated in Batch 5 (all optional, so Batch 1-3 constructions are unchanged) ---
+    failure: StageFailure | None = None
+    stages: tuple[StageRecord, ...] = ()
+    selection: Any = None                       # event_query.EventSelection
+    event_exclusions: tuple[tuple[str, str], ...] = ()   # (reason, source id) dropped by the event re-check
+    job_exclusions: tuple[Any, ...] = ()        # job_query.JobExclusion
+    metric_series: tuple[Any, ...] = ()         # metric_query.MetricSeriesEvidence (series never merged)
+    metric_exclusions: tuple[Any, ...] = ()     # metric_query.MetricExclusion
+    executions: tuple[dict, ...] = ()           # per-stage execution blocks (status, endpoint, interval, metadata)
+    assessment_code: str | None = None
+    assessment: str | None = None

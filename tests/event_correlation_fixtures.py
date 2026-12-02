@@ -90,3 +90,19 @@ def resolution(mapping=None, status=TopologyStatus.RESOLVED, ds=DS, event_time="
                               mapping=m if status is TopologyStatus.RESOLVED else None,
                               valid_mappings=(m,) if status is TopologyStatus.RESOLVED else (), comparisons=(),
                               excluded_other_cluster=0, message="test")
+
+
+# ---- metric (Prometheus-compatible) fixtures ----------------------------------------
+
+METRIC_NAME = "congestion_rxcongestion_cassini_blockedpercentage"
+METRIC_SAMPLE = {"metric": METRIC_NAME, "location": "x1000c1r3j100p0", "switch": "x1000c1r3", "port": "j100p0",
+                 "timestamp": "2026-07-21T18:14:00Z", "value": 100}
+
+
+def metric_sample(**over):
+    return {**METRIC_SAMPLE, **over}
+
+
+def metric_adapter(samples=(), **kw):
+    from app.event_correlation.local_metric_adapter import LocalMetricAdapter
+    return LocalMetricAdapter(samples, **kw)
