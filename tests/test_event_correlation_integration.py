@@ -58,8 +58,8 @@ def test_one_timestamp_is_an_exact_instant_and_two_are_an_inclusive_window():
 
 @pytest.mark.parametrize("question,code", [
     ("Slingshot LinkDown yesterday", "time_required"),
-    ("Slingshot LinkDown at 2026-07-21 18:15", "time_required"),
-    ("Slingshot LinkDown at 2026-07-21T18:15:00+02:00", "time_required"),   # only Z timestamps are accepted
+    ("Slingshot LinkDown at 2026-07-21 18:15", "unsupported_timestamp"),
+    ("Slingshot LinkDown at 2026-07-21T18:15:00+02:00", "unsupported_timestamp"),   # only Z timestamps are accepted
     ("Slingshot LinkDown 2026-07-21T18:00:00Z 2026-07-21T18:10:00Z 2026-07-21T18:20:00Z", "too_many_timestamps"),
     ("Slingshot LinkDown from 2026-07-21T19:00:00Z to 2026-07-21T18:00:00Z", "window_inverted"),
     ("Slingshot LinkDown at 2026-13-45T25:61:00Z", "invalid_timestamp"),
@@ -68,6 +68,75 @@ def test_a_missing_or_unusable_time_is_never_guessed(question, code):
     intent = service.parse_question(question)
     assert intent.problem_code == code and intent.window_start is None
     assert "ISO-8601 UTC" in intent.problem
+
+
+MIXED = [
+    # a supported timestamp next to an unsupported one must never become a single-timestamp query
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21T19:00:00+02:00",
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21T19:00:00-0530",
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21T19:00:00+02",
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21T19:00:0Z",          # malformed
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21T19:00Z",            # no seconds
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21T19:00:00z",         # lowercase z
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21T19:00:00.1234567Z", # >6 fractional digits
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21T19:00:00Zulu",
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21 19:00:00",
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21 19:00:00 UTC",
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026/07/21",
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21",
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 19:00",
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 19:00:00Z",
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 20260721T190000Z",
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 1721585700",
+    "Slingshot LinkDown between 2026-07-21T19:00:00+02:00 and 2026-07-21T18:00:00Z",   # unsupported first
+    "Slingshot LinkDown 2026-07-21T18:00:00Z 2026-07-21T18:30:00Z 2026-07-21T19:00:00+02:00",  # 3rd unsupported
+]
+
+
+@pytest.mark.parametrize("question", MIXED)
+def test_a_timestamp_like_token_that_is_not_supported_is_rejected_not_dropped(question):
+    intent = service.parse_question(question)
+    assert intent.problem_code == "unsupported_timestamp"
+    assert intent.window_start is None and intent.window_end is None
+    assert "no time zone is assumed" in intent.problem
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("Slingshot LinkDown at 2026-07-21T18:15:00Z", ("2026-07-21T18:15:00Z",) * 2),
+    ("Slingshot LinkDown at 2026-07-21T18:15:00.123456Z.", ("2026-07-21T18:15:00.123456Z",) * 2),
+    ("Slingshot LinkDown (2026-07-21T18:15:00Z), port x1000c1r3j100p0 job 38646", ("2026-07-21T18:15:00Z",) * 2),
+    ("Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21T19:00:00Z",
+     ("2026-07-21T18:00:00Z", "2026-07-21T19:00:00Z")),
+    ("Slingshot LinkDown from 2026-07-21T18:00:00Z to 2026-07-21T18:00:00Z",
+     ("2026-07-21T18:00:00Z", "2026-07-21T18:00:00Z")),
+])
+def test_supported_timestamps_still_parse_unchanged(question, expected):
+    i = service.parse_question(question)
+    assert i.problem_code is None and (i.window_start, i.window_end) == expected
+
+
+def test_identifiers_with_digits_are_not_mistaken_for_timestamps():
+    i = service.parse_question("Slingshot LinkDown 2026-07-21T18:15:00Z port x1000c1r3j100p0 neighbor x1000c1s0b0n1h0 job 38646")
+    assert i.problem_code is None and i.port == "x1000c1r3j100p0"
+
+
+@pytest.mark.parametrize("question", MIXED + ["Slingshot LinkDown yesterday", "Slingshot LinkDown at 2026-13-45T25:61:00Z"])
+def test_unusable_time_gives_needs_input_and_zero_source_calls(agent, question):
+    payload, _ = agent.ask(question)
+    r = payload["result"]
+    assert r["status"] == "needs_input" and r["execution"]["execution_status"] == "not_executed"
+    assert r["execution"]["queries"] == [] and r["event_correlation"] is None
+    assert agent.search.searches == [] and agent.metric.queries == [] and agent.pipeline_questions == []
+
+
+def test_unusable_time_never_even_constructs_the_source_clients(monkeypatch, on):
+    a = Agent(monkeypatch, on)
+    def boom(_s):
+        raise AssertionError("source client constructed")
+    monkeypatch.setattr(service, "ClientSearchPort", boom)
+    monkeypatch.setattr(service, "PrometheusClientPort", boom)
+    r = a.ask(MIXED[0])[0]["result"]
+    assert (r["status"], r["reason"]) == ("needs_input", "unsupported_timestamp")
 
 
 def test_port_and_neighbor_are_taken_only_when_labelled_and_look_like_identifiers():

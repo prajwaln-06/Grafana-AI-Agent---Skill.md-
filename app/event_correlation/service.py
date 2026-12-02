@@ -49,6 +49,17 @@ MODE = "event_correlation"
 _SLINGSHOT = re.compile(r"\bslingshot\b", re.IGNORECASE)
 _LINKDOWN = re.compile(r"\blink[\s_-]?down\b", re.IGNORECASE)
 _ISO_UTC = re.compile(r"(?<![\dT:.-])\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z(?![\w])")
+# Anything that LOOKS like a timestamp (a date, a clock time, a compact or epoch form, with or without an
+# offset/zone), whether or not it is one we support. Every such token must be exactly a supported `_ISO_UTC`
+# token; otherwise the question is rejected. Counting only the tokens that parse would let a question with one
+# supported and one unsupported timestamp be read as a single-timestamp query.
+_TIMESTAMP_LIKE = re.compile(
+    r"(?<![\w:.+-])(?:"
+    r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:\s?(?:Z|z|UTC|GMT|[+-]\d{2}(?::?\d{2})?))?)?"
+    r"|\d{8}T\d{4,6}(?:\.\d+)?[A-Za-z]?"
+    r"|\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:\s?(?:Z|z|UTC|GMT|[+-]\d{2}(?::?\d{2})?))?"
+    r"|\d{10,13}(?:\.\d+)?"
+    r")(?![\d])", re.IGNORECASE)
 # A labelled identifier must contain a digit, so "port state" never yields the "port" 'state'.
 _PORT = re.compile(r"\bport[\s:=]+(?=[A-Za-z0-9_.:-]*\d)([A-Za-z0-9][A-Za-z0-9_.:-]*)", re.IGNORECASE)
 _NEIGHBOR = re.compile(r"\bneighbou?r[\s:=]+(?=[A-Za-z0-9_.:-]*\d)([A-Za-z0-9][A-Za-z0-9_.:-]*)", re.IGNORECASE)
@@ -86,10 +97,16 @@ def parse_question(question: str) -> Intent | None:
         return None
     port, neighbor = _label(_PORT, question), _label(_NEIGHBOR, question)
     stamps = _ISO_UTC.findall(question)
+    supported = {m.span() for m in _ISO_UTC.finditer(question)}
+    unsupported = [m.group(0) for m in _TIMESTAMP_LIKE.finditer(question) if m.span() not in supported]
 
     def problem(code: str, text: str) -> Intent:
         return Intent(port=port, neighbor=neighbor, problem_code=code, problem=f"{text} {TIME_HELP}")
 
+    if unsupported:
+        shown = ", ".join(repr(t[:40]) for t in unsupported[:3])
+        return problem("unsupported_timestamp", f"The question contains a timestamp-like value that is not an "
+                       f"ISO-8601 UTC timestamp ending in Z ({shown}); no time zone is assumed and nothing was queried.")
     if not stamps:
         return problem("time_required", "The question does not say when the LinkDown event happened.")
     if len(stamps) > 2:
