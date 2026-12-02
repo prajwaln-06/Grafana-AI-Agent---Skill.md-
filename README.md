@@ -250,6 +250,13 @@ on `POST /api/v1/admin/reload-skill`.
 | `CATALOG_REVIEWS_PATH` | `app/catalog/reviews.json` | Human-decision store |
 | `CATALOG_DISCOVERY_INCLUDE_PATTERNS` / `_EXCLUDE_PATTERNS` | empty | JSON lists of globs limiting which new metrics enter the review queue, e.g. `["go_*","process_*"]` |
 
+## Slingshot LinkDown correlation (opt-in)
+
+An explicit "Slingshot LinkDown at <ISO-UTC time>" question can be answered by a dedicated, deterministic
+workflow (event → topology → Slurm jobs → congestion metric) instead of the generic pipeline. Off by default
+(`EVENT_CORRELATION_ENABLED`); see [docs/EVENT_CORRELATION.md](docs/EVENT_CORRELATION.md) for settings, how to ask,
+how to run its tests and the manual simulator checks. Not yet run against the simulator.
+
 ## What's implemented vs. pending
 
 See `docs/archive/HANDOFF.md` for the full breakdown. Short version: the Prometheus path

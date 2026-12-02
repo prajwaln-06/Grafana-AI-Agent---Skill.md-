@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Protocol
+from urllib.parse import urlsplit, urlunsplit
 
 from app import opensearch_client
 from app.config import Settings
@@ -43,12 +44,26 @@ class SearchPort(Protocol):
     def get_mapping(self, index_pattern: str) -> dict | None: ...
 
 
+def strip_url_credentials(url: str) -> str:
+    """An endpoint is echoed in the evidence; never echo credentials embedded in the URL."""
+    try:
+        parts = urlsplit(url)
+        if parts.username is None and parts.password is None:
+            return url
+        host = parts.hostname or ""
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
+    except ValueError:
+        return "[unparseable endpoint]"
+
+
 class ClientSearchPort:
     """The production port: the existing OpenSearch client with the app settings."""
 
     def __init__(self, settings: Settings):
         self._s = settings
-        self.endpoint = settings.opensearch_url
+        self.endpoint = strip_url_credentials(settings.opensearch_url)
         self.redaction_policy = RedactionPolicy(mask_usernames=settings.opensearch_redact_usernames,
                                                 ip_mode=settings.opensearch_redact_ip_mode)
 

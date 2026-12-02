@@ -13,6 +13,7 @@ from app.catalog import runtime as catalog_runtime
 from app.pipeline import ALREADY_EXECUTED_MARKER, PipelineContext, run_pipeline
 from app.config import get_settings
 from app import executor
+from app.event_correlation import service as event_correlation_service
 from app import prometheus_plan_cache as prom_plan_cache
 from app.opensearch_catalog import plan_cache as os_plan_cache
 from app.opensearch_catalog import runtime as os_runtime
@@ -175,6 +176,40 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
             )
         else:
             pipeline_context = PipelineContext()
+
+        # 3a. Slingshot LinkDown correlation workflow (app/event_correlation/service.py). Deterministic
+        # routing: only when enabled AND a fresh question names both Slingshot and a LinkDown event.
+        # Everything else (including every question while the flag is off) skips this block and takes the
+        # unchanged path below. The workflow bypasses the generic pipeline/validator/executor (D2).
+        fresh_question = not (previous_question and previous_result)
+        if fresh_question and event_correlation_service.is_enabled(settings):
+            intent = event_correlation_service.parse_question(question)
+            if intent is not None:
+                try:
+                    payload = await asyncio.wait_for(
+                        asyncio.to_thread(event_correlation_service.run, question, intent, settings),
+                        timeout=settings.pipeline_timeout_seconds,
+                    )
+                except asyncio.TimeoutError:
+                    logger.error("Event correlation timed out after %.0fs", settings.pipeline_timeout_seconds)
+                    payload = {"error": f"The event correlation took longer than "
+                                        f"{settings.pipeline_timeout_seconds:.0f}s and was aborted. Please try again."}
+                except Exception:
+                    logger.exception("Event correlation failed unexpectedly")
+                    payload = {"error": "The event correlation failed unexpectedly. Please try again."}
+                else:
+                    payload = {"result": payload, "session_id": None}
+                yield Event(
+                    invocation_id=ctx.invocation_id,
+                    author=self.name,
+                    message=_response_message(ctx, payload),
+                    state={
+                        "previous_question": None,
+                        "previous_result": None,
+                        "pending_alert_proposal": None,
+                    }
+                )
+                return
 
         # 3b. OpenSearch result cache (app/opensearch_catalog/query_cache.py). Only a FRESH question
         # may be answered from it -- never the answer to a clarification -- and a hit has already

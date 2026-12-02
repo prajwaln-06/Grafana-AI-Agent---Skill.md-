@@ -62,13 +62,13 @@ import math
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
-from urllib.parse import urlsplit, urlunsplit
 
 from app import prometheus_client
 from app.config import Settings
 from app.event_correlation.dataset import DatasetContext
 from app.event_correlation.errors import EventCorrelationError, InvalidRecordError
 from app.event_correlation.models import MetricEvidence, MetricSample, SlingshotEvent, StageFailure
+from app.event_correlation.search import strip_url_credentials
 from app.event_correlation.rules import (
     ELEVATED_THRESHOLD, METRIC_NAME, METRIC_WINDOW, in_metric_window, is_elevated, metric_window,
     metric_window_comparison,
@@ -116,26 +116,12 @@ class MetricPort(Protocol):
                     step_seconds: int) -> prometheus_client.ExecutionOutcome: ...
 
 
-def _strip_credentials(url: str) -> str:
-    """The endpoint is echoed in the evidence; never echo credentials embedded in the URL."""
-    try:
-        parts = urlsplit(url)
-        if parts.username is None and parts.password is None:
-            return url
-        host = parts.hostname or ""
-        if parts.port:
-            host = f"{host}:{parts.port}"
-        return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
-    except ValueError:
-        return "[unparseable endpoint]"
-
-
 class PrometheusClientPort:
     """The production port: `prometheus_client.query_range` with the app settings."""
 
     def __init__(self, settings: Settings):
         self._s = settings
-        self.endpoint = _strip_credentials(settings.prometheus_url)
+        self.endpoint = strip_url_credentials(settings.prometheus_url)
         self.redaction_policy = RedactionPolicy(mask_usernames=settings.opensearch_redact_usernames,
                                                 ip_mode=settings.opensearch_redact_ip_mode)
 
