@@ -72,7 +72,9 @@ ASSUMPTIONS = (
     "It is associated with the event if its location equals the event's complete Port and its timestamp is within "
     "five minutes before, or at, the event (both bounds inclusive). The metric's switch label is not equated with "
     "the event's Switch.",
-    mq.TIMESTAMP_SEMANTICS_NOTE,
+    "The metric is queried twice over the same range and step: the document's expression, and a timestamp() "
+    "companion that recovers each returned sample's own timestamp. The value threshold and the window are applied "
+    "in Python to that source sample. " + mq.TIMESTAMP_SEMANTICS_NOTE,
 )
 
 ASSESSMENT_CODES = {
@@ -81,30 +83,71 @@ ASSESSMENT_CODES = {
     (False, True): "no_overlapping_job_elevated_congestion",
     (False, False): "no_overlapping_job_no_elevated_congestion",
 }
+EVALUATION_ONLY_SUFFIX = "_evaluation_time_only"
+
+
+def _negative_qualifier(coverage: str, step_seconds: int | None, scrape_interval_seconds: int | None) -> str:
+    """How far a 'nothing found' result can be trusted. It never says every sample was checked unless the step
+    is known not to be coarser than the scrape interval, and even then only 'at the evaluated points'."""
+    step = f"step {step_seconds}s" if step_seconds else "step not recorded"
+    if coverage == mq.COVERAGE_CONFIRMED:
+        return (f"No elevated sample (> {ELEVATED_THRESHOLD}) was found at the evaluated points ({step}, not coarser "
+                f"than the {scrape_interval_seconds}s scrape interval).")
+    why = ("observed samples were spaced closer than the step" if coverage == mq.COVERAGE_DOUBTFUL
+           else "scrape interval not confirmed")
+    return (f"No elevated value (> {ELEVATED_THRESHOLD}) was found at the evaluated points ({step}; {why}). Samples "
+            f"between evaluation points are not guaranteed to have been checked, so this does not show that no "
+            f"sample in the window exceeded {ELEVATED_THRESHOLD}.")
 
 
 def assess(jobs: tuple[JobEvidence, ...] | list[JobEvidence],
-           metric_evidence: tuple[MetricEvidence, ...] | list[MetricEvidence]) -> tuple[str, str]:
-    """The assessment wording for a COMPLETED run. Pure; it never states causation, failure or slowdown."""
+           metric_evidence: tuple[MetricEvidence, ...] | list[MetricEvidence], *,
+           basis: str = mq.BASIS_SAMPLE, coverage: str = mq.COVERAGE_UNKNOWN, step_seconds: int | None = None,
+           scrape_interval_seconds: int | None = None) -> tuple[str, str]:
+    """The assessment wording for a COMPLETED run. Pure; it never states causation, failure or slowdown.
+    Evaluation-time-only metric evidence is never described as a raw sample inside the window, and a negative
+    metric result is qualified by the evaluation-step coverage."""
     has_jobs, has_metric = bool(jobs), bool(metric_evidence)
     code = ASSESSMENT_CODES[(has_jobs, has_metric)]
+    eval_only = has_metric and basis == mq.BASIS_EVALUATION
+    if eval_only:
+        code += EVALUATION_ONLY_SUFFIX
+    caveat = (f" An elevated value (> {ELEVATED_THRESHOLD}) was returned at evaluation time(s) inside the window, but "
+              "its source sample time could not be established, so it is not claimed that an elevated sample itself "
+              "occurred in the window.")
+    negative = _negative_qualifier(coverage, step_seconds, scrape_interval_seconds)
     if has_jobs and has_metric:
-        text = ASSESSMENT_AFFECTED
+        text = ASSESSMENT_AFFECTED + (caveat if eval_only else "")
     elif has_jobs:
-        text = (f"{ASSESSMENT_AFFECTED} No elevated congestion sample (> {ELEVATED_THRESHOLD}) was found on the "
-                "same port in the window.")
+        text = f"{ASSESSMENT_AFFECTED} {negative}"
     elif has_metric:
+        found = (caveat.strip() if eval_only else
+                 f"Elevated congestion samples (> {ELEVATED_THRESHOLD}) were found on the same port in the window.")
         text = ("No overlapping Slurm job was found for the mapped node, so no job is reported as potentially "
-                f"affected. Elevated congestion samples (> {ELEVATED_THRESHOLD}) were found on the same port in "
-                "the window; this does not establish causation or performance degradation.")
+                f"affected. {found} This does not establish causation or performance degradation.")
     else:
-        text = ("No overlapping Slurm job and no elevated congestion sample "
-                f"(> {ELEVATED_THRESHOLD}) were found for this event. This is limited to the data sources and rules used.")
+        text = (f"No overlapping Slurm job was found. {negative} This is limited to the data sources and rules used.")
     return code, text
 
 
-def _limitations(jobs: tuple[JobEvidence, ...]) -> tuple[str, ...]:
+def _limitations(jobs: tuple[JobEvidence, ...], metric: mq.MetricFetchResult) -> tuple[str, ...]:
     out = [LIMIT_POTENTIAL, LIMIT_LINKDOWN, LIMIT_CONGESTION, LIMIT_SUCCESS, LIMIT_BACKEND_SCOPE, LIMIT_METRIC_MEANING]
+    sampling = metric.sampling
+    if sampling.get("coverage") != mq.COVERAGE_CONFIRMED:
+        spacing = sampling.get("observed_sample_spacing") or {}
+        observed = (f" The samples actually observed were spaced {spacing['min_gap_seconds']}s to "
+                    f"{spacing['max_gap_seconds']}s apart (an observation, not a verified scrape interval)."
+                    if spacing.get("min_gap_seconds") is not None else "")
+        out.append(
+            f"The evaluation step ({sampling.get('step_seconds')}s) is not justified by a confirmed scrape interval: the "
+            "existing Prometheus client cannot read it from the backend. A sample replaced by a newer one before the "
+            "next evaluation point is never returned, so finding no elevated value does not show that every sample in "
+            "the window was checked." + observed)
+    if metric.basis == mq.BASIS_EVALUATION:
+        reason = (sampling.get("recovery") or {}).get("reason") or "unknown reason"
+        out.append(f"Source sample times could not be recovered ({reason}). Metric evidence is evaluation-time only: "
+                   "Prometheus lookback may have carried an older sample, possibly from before the window, to the "
+                   "evaluation time.")
     for j in jobs:
         ident = f"{j.job.server_name} / {j.job.job_id}"
         if j.inconsistent_fields:
@@ -138,6 +181,7 @@ class _Run:
 def correlate(search_port: SearchPort, metric_port: mq.MetricPort, topology: TopologyFixture,
               request: EventRequest, *, registry: IndexRegistry | None = None,
               metric_step_seconds: int = mq.DEFAULT_STEP_SECONDS,
+              scrape_interval_seconds: int | None = None,
               max_job_documents: int = DEFAULT_MAX_JOB_DOCUMENTS) -> CorrelationResult:
     """Run the whole workflow for one request and return the structured result. Source problems never
     raise; they become STAGE_FAILED. Programming errors are not hidden."""
@@ -218,21 +262,28 @@ def correlate(search_port: SearchPort, metric_port: mq.MetricPort, topology: Top
 
     # -- 4. metric -------------------------------------------------------------------
     try:
-        metric_result = mq.fetch_metric(metric_port, dataset, event, step_seconds=metric_step_seconds)
+        metric_result = mq.fetch_metric(metric_port, dataset, event, step_seconds=metric_step_seconds,
+                                        scrape_interval_seconds=scrape_interval_seconds)
     except EventCorrelationError as exc:
         return failed(StageFailure(METRIC_STAGE, exc.code, str(exc)), False, event=event, topology=resolution, **common)
     run.record_execution(METRIC_STAGE, metric_result.execution)
+    run.record_execution(mq.COMPANION_STAGE, metric_result.companion)
     executed = bool(metric_result.execution and metric_result.execution.query.executed)
     if not metric_result.ok:
         # The job stage did complete, but its findings are withheld: a partial correlation is not presented.
         return failed(metric_result.failure, executed, event=event, topology=resolution, **common)
     run.stages.append(StageRecord(
         METRIC_STAGE, "completed" if metric_result.evidence else "completed_empty",
-        f"{len(metric_result.evidence)} elevated sample(s) in {len(metric_result.series)} series", None, executed))
+        f"{len(metric_result.evidence)} elevated observation(s) in {len(metric_result.series)} series "
+        f"(timestamp basis: {metric_result.basis}; coverage: {metric_result.sampling.get('coverage')})", None, executed))
 
     # -- 5. assess -------------------------------------------------------------------
-    code, text = assess(job_result.jobs, metric_result.evidence)
+    code, text = assess(job_result.jobs, metric_result.evidence, basis=metric_result.basis,
+                        coverage=metric_result.sampling.get("coverage", mq.COVERAGE_UNKNOWN),
+                        step_seconds=metric_result.sampling.get("step_seconds"),
+                        scrape_interval_seconds=scrape_interval_seconds)
     return finish(CorrelationStatus.COMPLETED, text, event=event, topology=resolution, jobs=job_result.jobs,
                   metric_evidence=metric_result.evidence, metric_series=metric_result.series,
                   metric_exclusions=metric_result.exclusions, job_exclusions=job_result.exclusions,
-                  assessment_code=code, assessment=text, limitations=_limitations(job_result.jobs), **common)
+                  assessment_code=code, assessment=text, limitations=_limitations(job_result.jobs, metric_result),
+                  metric_basis=metric_result.basis, metric_sampling=metric_result.sampling, **common)

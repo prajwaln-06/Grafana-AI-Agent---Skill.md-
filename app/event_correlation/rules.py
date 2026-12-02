@@ -46,10 +46,15 @@ def half_open_comparison(subject: str, rule: str, start: datetime, instant: date
                           satisfied=half_open_contains(start, instant, end))
 
 
-def metric_window_comparison(sample_time: datetime, event_time: datetime) -> TimeComparison:
+def metric_window_comparison(sample_time: datetime, event_time: datetime, *,
+                             subject: str = "metric sample timestamp",
+                             rule: str = "EventTimestamp - 5 minutes <= sample_timestamp <= EventTimestamp"
+                             ) -> TimeComparison:
+    """The same inclusive window rule; `subject`/`rule` only relabel what is compared (a source sample
+    time or a query evaluation time) so the evidence never mislabels one as the other."""
     lower, upper = metric_window(event_time)
-    return TimeComparison(subject="metric sample timestamp",
-                          rule="EventTimestamp - 5 minutes <= sample_timestamp <= EventTimestamp",
+    return TimeComparison(subject=subject,
+                          rule=rule,
                           instant=sample_time, lower=lower, upper=upper,
                           lower_inclusive=True, upper_inclusive=True,
                           satisfied=in_metric_window(sample_time, event_time))

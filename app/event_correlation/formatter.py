@@ -46,6 +46,7 @@ def result_to_dict(result: CorrelationResult, policy: RedactionPolicy | None = N
                             "geoname": x.geoname, "reason": x.reason, "source_id": x.source_id,
                             "time_comparison": x.comparison.as_dict()} for x in result.job_exclusions],
         "metric": {"name": METRIC_NAME, "elevated_rule": f"value > {ELEVATED_THRESHOLD}",
+                   "timestamp_basis": result.metric_basis, "sampling": dict(result.metric_sampling or {}),
                    "series": [s.as_dict() for s in result.metric_series],
                    "exclusions": [x.as_dict() for x in result.metric_exclusions]},
         "assessment": None if result.assessment is None else {"code": result.assessment_code,
@@ -84,6 +85,41 @@ def _cmp(c: dict) -> str:
             f"{'satisfied' if c['satisfied'] else 'NOT satisfied'}")
 
 
+def _span(times: list[str]) -> str:
+    return times[0] if len(times) == 1 else f"{times[0]} through {times[-1]} ({len(times)} points)"
+
+
+def _coverage_phrase(sampling: dict) -> str:
+    step = f"step {sampling.get('step_seconds')}s"
+    cov = sampling.get("coverage")
+    if cov == "step_not_coarser_than_scrape_interval":
+        return f"{step}, not coarser than the {sampling.get('scrape_interval_seconds')}s scrape interval"
+    if cov == "samples_may_be_skipped":
+        return f"{step}; observed samples were spaced closer than the step"
+    return f"{step}; scrape interval not confirmed"
+
+
+def _metric_lines(d: dict) -> list[str]:
+    series = d["metric"]["series"]
+    sampling = d["metric"]["sampling"]
+    if not series:
+        word = "elevated sample" if sampling.get("coverage") == "step_not_coarser_than_scrape_interval" \
+            else f"value > {ELEVATED_THRESHOLD}"
+        return [_kv("Metric evidence", f"no {word} found at the evaluated points ({_coverage_phrase(sampling)})")]
+    lines = []
+    for s in series:
+        suffix = _series_suffix(dict(s["labels"]), len(series) > 1)
+        for smp in s["samples"]:
+            if smp["timestamp_basis"] == "sample_time":
+                lines.append(_kv("Metric evidence", f"value {_num(smp['value'])} at {smp['timestamp']} on the same port"
+                                 + suffix))
+            else:   # evaluation time only: never worded as a raw sample inside the window
+                lines.append(_kv("Metric evidence", f"elevated value {_num(smp['value'])} returned at evaluation time "
+                                 f"{_span(smp['evaluation_times'])} (source sample time not established) on the "
+                                 "same port" + suffix))
+    return lines
+
+
 def _summary(d: dict) -> list[str]:
     ev = d["event"]
     mapping = (d["topology"] or {}).get("mapping")
@@ -100,13 +136,7 @@ def _summary(d: dict) -> list[str]:
         lines += [_kv("Overlapping job", f"{j['identity']['server_name']} / {j['identity']['job_id']}"),
                   _kv("Job interval", f"{job['start_time']} to {job['end_time']}"),
                   _kv("Job outcome", outcome)]
-    series = d["metric"]["series"]
-    if not series:
-        lines.append(_kv("Metric evidence", f"no value > {ELEVATED_THRESHOLD} on the same port in the window"))
-    for s in series:
-        for smp in s["samples"]:
-            lines.append(_kv("Metric evidence", f"value {_num(smp['value'])} at {smp['timestamp']} on the same port"
-                             + _series_suffix(dict(s["labels"]), len(series) > 1)))
+    lines += _metric_lines(d)
     lines.append(_kv("Assessment", d["assessment"]["text"]))
     return lines
 
@@ -150,21 +180,45 @@ def _details(d: dict) -> list[str]:
         if topo["status"] != "resolved":
             out.append(f"  {topo['message']}")
     if d["findings_presented"]:
+        sampling = d["metric"]["sampling"]
+        if sampling:
+            rec = sampling["recovery"]
+            out += ["", "Metric sampling"]
+            out.append("  timestamp basis: " + (
+                "source sample time (recovered with a timestamp() companion query)" if sampling["timestamp_basis"] == "sample_time"
+                else f"evaluation time only (source sample time not recovered: {rec['reason']})"))
+            out.append(f"  evaluation step: {sampling['step_seconds']}s; scrape interval: "
+                       + (f"{sampling['scrape_interval_seconds']}s (supplied by the caller)"
+                          if sampling["scrape_interval_seconds"] else "not confirmed"))
+            out.append(f"  coverage: {sampling['coverage']}")
+            sp = sampling.get("observed_sample_spacing")
+            if sp:
+                gap = (f", spaced {sp['min_gap_seconds']}s to {sp['max_gap_seconds']}s apart"
+                       if sp["min_gap_seconds"] is not None else "")
+                out.append(f"  observed samples: {sp['distinct_samples']} distinct in {sp['series']} series{gap} "
+                           "(an observation, not a verified scrape interval)")
         out += ["", "Time comparisons"]
         for j in d["jobs"]:
             out.append(f"  Job {j['identity']['server_name']} / {j['identity']['job_id']}, "
                        f"{j['time_comparison']['rule']}: {_cmp(j['time_comparison'])}")
         for s in d["metric"]["series"]:
             for smp in s["samples"]:
-                out.append(f"  Metric sample {_num(smp['value'])} (series {dict(s['labels'])}): "
-                           f"{smp['time_comparison']['rule']}: {_cmp(smp['time_comparison'])}")
+                if smp["timestamp_basis"] == "sample_time":
+                    what = (f"Metric source sample {_num(smp['value'])} at {smp['timestamp']} (series {dict(s['labels'])}), "
+                            f"returned at evaluation time {_span(smp['evaluation_times'])}")
+                else:
+                    what = (f"Metric evaluation point {_num(smp['value'])} at {_span(smp['evaluation_times'])} "
+                            f"(series {dict(s['labels'])}; source sample time not established)")
+                out.append(f"  {what}: {smp['time_comparison']['rule']}: {_cmp(smp['time_comparison'])}")
         exc_j, exc_m = d["job_exclusions"], d["metric"]["exclusions"]
         if exc_j or exc_m:
             out.append(f"  Excluded by the Python re-check: {len(exc_j)} job document(s), {len(exc_m)} metric point(s)/series")
             for x in exc_j:
                 out.append(f"    job {x['identity']['server_name']} / {x['identity']['job_id']}: {x['reason']}")
             for x in exc_m:
-                out.append(f"    metric {dict(x['labels'])} at {x['timestamp']}: {x['reason']}")
+                basis = {"sample_time": "source sample", "evaluation_time": "evaluation time"}.get(x["timestamp_basis"], "series")
+                seen = f" (returned at evaluation time {_span(x['evaluation_times'])})" if x["evaluation_times"] else ""
+                out.append(f"    metric {dict(x['labels'])} {basis} {x['timestamp']}: {x['reason']}{seen}")
     out += ["", "Generated queries"] + [_query_line(q) for q in d["generated_queries"]]
     if not d["generated_queries"]:
         out.append("  none was generated")

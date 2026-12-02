@@ -67,9 +67,10 @@ def test_full_successful_correlation_matches_the_documents_expected_output():
 
 def test_each_source_is_queried_once_in_order_and_the_queries_are_marked_executed():
     s, m, r = go()
-    assert [q["stage"] for q in r.generated_queries] == ["event_query", "job_query", "metric_query"]
+    assert [q["stage"] for q in r.generated_queries] == ["event_query", "job_query", "metric_query",
+                                                          "metric_timestamp_query"]
     assert all(q["executed"] is True for q in r.generated_queries)
-    assert len(s.searches) == 2 and len(m.queries) == 1
+    assert len(s.searches) == 2 and len(m.queries) == 2          # the document's query + the timestamp() companion
 
 
 def test_assessment_never_claims_failure_causation_or_slowdown():
@@ -130,7 +131,7 @@ def test_ambiguous_topology_chooses_nothing():
 def test_no_overlapping_jobs_is_valid_and_the_metric_stage_still_runs():
     _, m, r = go([event(), job(end_time="2026-07-21T18:15:00Z")])          # end is exclusive
     assert r.status == S.COMPLETED.value and r.jobs == () and len(r.metric_evidence) == 1
-    assert r.assessment_code == "no_overlapping_job_elevated_congestion" and len(m.queries) == 1
+    assert r.assessment_code == "no_overlapping_job_elevated_congestion" and len(m.queries) == 2
     assert stage(r, "job_query").outcome == "completed_empty"
     assert "Overlapping job:   none" in format_result(r)
 
@@ -140,7 +141,7 @@ def test_no_elevated_samples_is_valid_and_not_a_failure():
     assert r.status == S.COMPLETED.value and r.metric_evidence == () and len(r.jobs) == 1
     assert r.assessment_code == "potentially_affected_no_elevated_congestion"
     assert stage(r, "metric_query").outcome == "completed_empty"
-    assert "no value > 75 on the same port in the window" in format_result(r)
+    assert "no value > 75 found at the evaluated points (step 1s; scrape interval not confirmed)" in format_result(r)
 
 
 def test_nothing_found_anywhere_is_still_a_completed_result_with_a_limited_statement():
@@ -339,11 +340,13 @@ def test_evidence_is_complete_for_a_successful_run():
     smp = d["metric"]["series"][0]["samples"][0]
     assert smp["time_comparison"]["lower_inclusive"] and smp["time_comparison"]["upper_inclusive"]
     assert d["metric"]["series"][0]["labels"]["switch"] == "x1000c1r3"
-    assert [q["executed"] for q in d["generated_queries"]] == [True, True, True]
-    assert {e["stage"] for e in d["executions"]} == {"event_query", "topology_lookup", "job_query", "metric_query"}
+    assert [q["executed"] for q in d["generated_queries"]] == [True, True, True, True]
+    assert {e["stage"] for e in d["executions"]} == {"event_query", "topology_lookup", "job_query", "metric_query",
+                                                     "metric_timestamp_query"}
     for e in d["executions"]:
         assert "execution_status" in e and "resolved_time_range" in e
     assert d["executions"][3]["endpoint"] and d["executions"][3]["fetched_at"]
+    assert d["metric"]["timestamp_basis"] == "sample_time" and d["metric"]["sampling"]["recovery"]["status"] == "recovered"
     assert d["dataset"] == {"cluster": "training-cluster", "source": "dataset_metadata"}
     assert d["assumptions"] and d["limitations"] and d["assessment"]["code"]
     json.dumps(d)                                                       # the structured result is serialisable
@@ -357,7 +360,7 @@ def test_prometheus_query_has_no_cluster_label_and_opensearch_queries_have_no_cl
 
 def test_the_text_shows_what_was_actually_executed():
     _, _, r = go(); text = format_result(r)
-    assert text.count("[executed]") == 3 and "NOT executed" not in text
+    assert text.count("[executed]") == 4 and "NOT executed" not in text
     assert 'congestion_rxcongestion_cassini_blockedpercentage{location="x1000c1r3j100p0"} > 75' in text
 
 

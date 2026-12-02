@@ -62,7 +62,7 @@ def test_switch_label_is_not_derived_from_the_event_switch():
 def test_interval_is_event_time_minus_five_minutes_through_event_time():
     q = mq.build_metric_query(DS, EV)
     assert (q.start, q.end) == metric_window(T) == (parse_utc(ts(18, 10)), parse_utc(ts(18, 15)))
-    assert q.as_dict()["time_range"] == {"start": ts(18, 10), "end": ts(18, 15), "step_seconds": 60}
+    assert q.as_dict()["time_range"] == {"start": ts(18, 10), "end": ts(18, 15), "step_seconds": 1}
 
 
 def test_label_value_is_escaped_safely():
@@ -106,9 +106,10 @@ def test_other_cluster_event_is_rejected():
 # ---- the reused client ---------------------------------------------------------------
 
 def test_the_production_port_uses_the_existing_prometheus_client(monkeypatch):
-    seen = {}
+    seen, calls = {}, []
 
     def fake(base_url, promql, start, end, step, timeout=None):
+        calls.append(promql)
         seen.update(base_url=base_url, promql=promql, start=start, end=end, step=step, timeout=timeout)
         return outcome("empty_result", {"resultType": "matrix", "result": []})
 
@@ -118,7 +119,8 @@ def test_the_production_port_uses_the_existing_prometheus_client(monkeypatch):
     r = mq.fetch_metric(port, DS, EV)
     assert r.ok and r.series == ()
     assert seen["base_url"] == "http://user:secret@prom.example:9090" and seen["timeout"] == 3.0
-    assert seen["promql"] == mq.build_promql(PORT) and seen["step"] == 60
+    assert calls == [mq.build_promql(PORT), mq.build_timestamp_promql(PORT)]   # both through the one existing client
+    assert seen["step"] == 1
     assert r.execution.block["endpoint"] == "http://prom.example:9090"   # credentials never echoed
     assert "secret" not in str(r.execution.block)
 
@@ -277,7 +279,7 @@ def test_duplicate_label_sets_in_a_response_are_malformed():
 def test_empty_successful_response_is_a_valid_result_not_a_failure():
     a, r = run([])
     assert r.ok and r.failure is None and r.series == () and r.evidence == ()
-    assert r.execution.status == mq.EMPTY and r.execution.query.executed and len(a.queries) == 1
+    assert r.execution.status == mq.EMPTY and r.execution.query.executed and len(a.queries) == 2   # primary + companion
     assert r.execution.block["execution_status"] == "empty_result"
 
 
@@ -359,8 +361,8 @@ def test_error_text_is_redacted():
 
 def test_both_window_bounds_are_evaluation_points_for_the_default_step():
     a, _ = run([])
-    (_, start, end, step), = a.queries
-    assert (start, end, step) == (parse_utc(ts(18, 10)), parse_utc(ts(18, 15)), 60)
+    (_, start, end, step), _companion = a.queries
+    assert (start, end, step) == (parse_utc(ts(18, 10)), parse_utc(ts(18, 15)), 1)
     assert (end - start).total_seconds() % step == 0
 
 
@@ -368,17 +370,6 @@ def test_both_window_bounds_are_evaluation_points_for_the_default_step():
 def test_any_dividing_step_evaluates_both_bounds(step):
     _, r = run([metric_sample(timestamp=ts(18, 10)), metric_sample(timestamp=ts(18, 15))], step_seconds=step)
     assert [e.sample.timestamp for e in r.evidence] == [parse_utc(ts(18, 10)), T]
-
-
-def test_returned_timestamps_are_evaluation_times_the_documented_assumption():
-    # A sample at 18:14:00 carried forward by Prometheus's lookback is ALSO returned at 18:15:00.
-    # The workflow cannot tell these apart; the assumption is recorded rather than hidden.
-    _, exact = run([metric_sample(timestamp=ts(18, 14))])
-    assert [e.sample.timestamp for e in exact.evidence] == [parse_utc(ts(18, 14))]
-    _, carried = run([metric_sample(timestamp=ts(18, 14))], lookback_seconds=300)
-    assert [e.sample.timestamp for e in carried.evidence] == [parse_utc(ts(18, 14)), T]
-    assert carried.execution.block["metadata"]["timestamp_semantics"] == "evaluation_time"
-    assert "evaluation timestamps" in mq.TIMESTAMP_SEMANTICS_NOTE
 
 
 def test_a_widened_step_fails_the_stage_instead_of_reporting_findings():
@@ -398,7 +389,7 @@ def test_generated_query_resolved_interval_endpoint_and_metadata_are_preserved()
     assert ex.ok and ex.query.executed is True
     b = ex.block
     assert b["execution_status"] == "success" and b["endpoint"] == "local://in-memory-prometheus"
-    assert b["resolved_time_range"] == {"start": ts(18, 10), "end": ts(18, 15), "step_seconds": 60}
+    assert b["resolved_time_range"] == {"start": ts(18, 10), "end": ts(18, 15), "step_seconds": 1}
     assert b["result_type"] == "matrix" and b["fetched_at"].endswith("Z")
     m = b["metadata"]
     assert (m["series_returned"], m["points_returned"], m["evidence_points"], m["step_widened"]) == (1, 1, 1, False)
