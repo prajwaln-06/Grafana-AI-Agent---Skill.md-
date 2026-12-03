@@ -38,7 +38,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from app import normalizer, opensearch_client, prometheus_client, time_utils
+from app import normalizer, opensearch_client, prometheus_client, telemetry, time_utils
 from app.config import Settings
 from chart_selection.selector import select_chart_type
 
@@ -122,6 +122,11 @@ def _execute_one_entry(entry: dict, settings: Settings) -> dict:
 
 
 def _execute_prometheus_entry(entry: dict, settings: Settings) -> dict:
+    with telemetry.time_pipeline_step("prometheus_fetch"):
+        return _execute_prometheus_entry_inner(entry, settings)
+
+
+def _execute_prometheus_entry_inner(entry: dict, settings: Settings) -> dict:
     base_url = settings.prometheus_url
     promql = entry.get("query")
     if not promql or not isinstance(promql, str):
@@ -169,6 +174,10 @@ def _execute_prometheus_entry(entry: dict, settings: Settings) -> dict:
             "step_widened": widened,
         }
 
+    if outcome.status == "empty_result":
+        telemetry.record_empty_result()
+        return _error_block(outcome.status, outcome.error, base_url, resolved_time_range=resolved_time_range)
+
     if outcome.status != "success":
         return _error_block(outcome.status, outcome.error, base_url, resolved_time_range=resolved_time_range)
 
@@ -182,6 +191,11 @@ def _execute_prometheus_entry(entry: dict, settings: Settings) -> dict:
 
 
 def _execute_opensearch_entry(entry: dict, settings: Settings) -> dict:
+    with telemetry.time_pipeline_step("opensearch_fetch"):
+        return _execute_opensearch_entry_inner(entry, settings)
+
+
+def _execute_opensearch_entry_inner(entry: dict, settings: Settings) -> dict:
     base_url = settings.opensearch_url
     dsl_body = entry.get("query")
     if not dsl_body or not isinstance(dsl_body, dict):
@@ -204,6 +218,7 @@ def _execute_opensearch_entry(entry: dict, settings: Settings) -> dict:
         return _error_block(outcome.status, outcome.error, base_url, resolved_time_range=resolved_time_range)
 
     if outcome.status == "empty_result":
+        telemetry.record_empty_result()
         return {
             "execution_status": "empty_result",
             "result_type": None,
@@ -266,6 +281,8 @@ def _find_range_clauses(node: Any) -> list[tuple[str, dict]]:
 
 def _success_block(normalized: normalizer.NormalizedResult, endpoint: str,
                     resolved_time_range: dict | None) -> dict:
+    if normalized.count == 0:
+        telemetry.record_empty_result()
     norm_dict = normalized.to_dict()
     chart_type = select_chart_type(norm_dict)
     return {

@@ -904,6 +904,7 @@ async def reject_alert_proposal(
                 "title": (prop.get("ir") or {}).get("title"),
             },
         )
+        telemetry.record_alert_proposal("discarded")
         return rejected
     except KeyError:
         raise HTTPException(status_code=404, detail="Alert proposal not found")
@@ -964,12 +965,14 @@ async def execute_alert_proposal(
             impact_class=prop.get("impact_class"),
             details={"version": version},
         )
+        telemetry.record_alert_proposal("confirmed")
         return {"status": "success", **result}
     except HTTPException:
         raise
     except KeyError:
         raise HTTPException(status_code=404, detail="Alert proposal not found")
     except PermissionError as e:
+        telemetry.record_alert_proposal("failed")
         record_denial(
             AuditEvent.PROPOSAL_EXECUTION_FAILED,
             principal=principal,
@@ -981,6 +984,7 @@ async def execute_alert_proposal(
         )
         raise HTTPException(status_code=403, detail=str(e))
     except AuthorizationDenied as e:
+        telemetry.record_alert_proposal("failed")
         record_denial(
             AuditEvent.PROPOSAL_EXECUTION_FAILED,
             principal=principal,
@@ -992,6 +996,7 @@ async def execute_alert_proposal(
         )
         raise HTTPException(status_code=e.status_code, detail=f"RBAC policy denied: {e.reason}")
     except Exception as e:
+        telemetry.record_alert_proposal("failed")
         record_denial(
             AuditEvent.PROPOSAL_EXECUTION_FAILED,
             principal=principal,

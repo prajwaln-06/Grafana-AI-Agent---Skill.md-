@@ -7,6 +7,7 @@ implementing Google SRE's 4 Golden Signals (Latency, Traffic, Errors, Saturation
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import logging
 import sys
 import time
@@ -15,6 +16,9 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 logger = logging.getLogger(__name__)
+_CURRENT_REQUEST_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "telemetry_request_id", default=None
+)
 
 # Fallback flag if prometheus_client is not installed
 PROMETHEUS_AVAILABLE = False
@@ -165,6 +169,21 @@ if PROMETHEUS_AVAILABLE:
 # Telemetry Helpers
 # -----------------------------------------------------------------------------
 
+def _req_prefix() -> str:
+    rid = _CURRENT_REQUEST_ID.get()
+    return f"req={rid} " if rid else ""
+
+
+@contextlib.contextmanager
+def request_id_scope(request_id: str | None) -> Iterator[None]:
+    """Bind a request ID to the current async/thread context for telemetry logs."""
+    token = _CURRENT_REQUEST_ID.set(request_id)
+    try:
+        yield
+    finally:
+        _CURRENT_REQUEST_ID.reset(token)
+
+
 @contextlib.contextmanager
 def track_in_flight() -> Iterator[None]:
     """Context manager to increment adk_in_flight_requests on entry and decrement on exit."""
@@ -187,6 +206,7 @@ def time_pipeline_step(step_name: str) -> Iterator[None]:
         elapsed = time.perf_counter() - start
         if PROMETHEUS_AVAILABLE and adk_pipeline_step_duration_seconds is not None:
             adk_pipeline_step_duration_seconds.labels(step=step_name).observe(elapsed)
+        logger.info("[telemetry] %sstep=%s duration_s=%.4f", _req_prefix(), step_name, elapsed)
 
 
 def record_request_duration(duration_seconds: float) -> None:
@@ -203,38 +223,68 @@ def record_request_status(status: str) -> None:
 
 def record_tokens(count: int, token_type: str = "total") -> None:
     """Records tokens consumed by LLM calls."""
-    if isinstance(count, (int, float)) and count > 0 and PROMETHEUS_AVAILABLE and adk_llm_tokens_total is not None:
-        adk_llm_tokens_total.labels(type=token_type).inc(count)
+    if isinstance(count, (int, float)) and not isinstance(count, bool) and count > 0:
+        if PROMETHEUS_AVAILABLE and adk_llm_tokens_total is not None:
+            adk_llm_tokens_total.labels(type=token_type).inc(count)
+        logger.info("[telemetry] %stokens type=%s count=%d", _req_prefix(), token_type, int(count))
+
+
+def record_usage_metadata(usage: Any) -> None:
+    """Safely extract and record prompt/completion/total token counts from LLM usage metadata."""
+    if not usage or hasattr(usage, "_mock_return_value"):
+        return
+    if isinstance(usage, dict):
+        prompt_tokens = usage.get("prompt_token_count")
+        candidate_tokens = usage.get("candidates_token_count")
+        total_tokens = usage.get("total_token_count")
+    else:
+        prompt_tokens = getattr(usage, "prompt_token_count", None)
+        candidate_tokens = getattr(usage, "candidates_token_count", None)
+        total_tokens = getattr(usage, "total_token_count", None)
+    has_prompt = isinstance(prompt_tokens, (int, float)) and not isinstance(prompt_tokens, bool) and prompt_tokens > 0
+    has_completion = isinstance(candidate_tokens, (int, float)) and not isinstance(candidate_tokens, bool) and candidate_tokens > 0
+    if has_prompt:
+        record_tokens(int(prompt_tokens), "prompt")
+    if has_completion:
+        record_tokens(int(candidate_tokens), "completion")
+    if (
+        not has_prompt
+        and not has_completion
+        and isinstance(total_tokens, (int, float))
+        and not isinstance(total_tokens, bool)
+        and total_tokens > 0
+    ):
+        record_tokens(int(total_tokens), "total")
 
 
 def record_validation_result(is_valid: bool) -> None:
     """Records query validation check result ('valid' or 'invalid' for hallucination tracking)."""
+    result = "valid" if is_valid else "invalid"
     if PROMETHEUS_AVAILABLE and adk_query_validation_total is not None:
-        result = "valid" if is_valid else "invalid"
         adk_query_validation_total.labels(result=result).inc()
+    logger.info("[telemetry] %svalidation result=%s", _req_prefix(), result)
 
 
 def record_empty_result() -> None:
     """Records when an executed query produced 0 data points (blank chart)."""
     if PROMETHEUS_AVAILABLE and adk_query_empty_results_total is not None:
         adk_query_empty_results_total.inc()
+    logger.info("[telemetry] %sempty_result=true", _req_prefix())
 
 
 def record_llm_api_error(status_code: str | int) -> None:
     """Records an upstream LLM API error, e.g. 429 quota exhaustion."""
-    if (
-        status_code is not None
-        and not hasattr(status_code, "_mock_return_value")
-        and PROMETHEUS_AVAILABLE
-        and adk_llm_api_errors_total is not None
-    ):
-        adk_llm_api_errors_total.labels(status_code=str(status_code)).inc()
+    if status_code is not None and not hasattr(status_code, "_mock_return_value"):
+        if PROMETHEUS_AVAILABLE and adk_llm_api_errors_total is not None:
+            adk_llm_api_errors_total.labels(status_code=str(status_code)).inc()
+        logger.warning("[telemetry] %sllm_api_error status_code=%s", _req_prefix(), status_code)
 
 
 def record_alert_proposal(action: str) -> None:
     """Records an alert proposal action ('proposed', 'confirmed', 'discarded', 'failed')."""
     if PROMETHEUS_AVAILABLE and adk_alert_proposals_total is not None:
         adk_alert_proposals_total.labels(action=action).inc()
+    logger.info("[telemetry] %salert_proposal action=%s", _req_prefix(), action)
 
 
 def set_active_sessions_count(count: int) -> None:
@@ -282,13 +332,23 @@ def track_agent_turn(
                 state["status"] = "server_error"
             raise
         finally:
-            record_request_duration(time.perf_counter() - start_time)
+            elapsed = time.perf_counter() - start_time
+            record_request_duration(elapsed)
             record_request_status(state["status"])
+            active_sessions: int | str = "n/a"
             if session_counter is not None:
                 try:
-                    set_active_sessions_count(session_counter())
+                    active_sessions = session_counter()
+                    set_active_sessions_count(active_sessions)
                 except Exception:
                     pass
+            logger.info(
+                "[telemetry] %srequest_complete status=%s duration_s=%.4f active_sessions=%s",
+                _req_prefix(),
+                state["status"],
+                elapsed,
+                active_sessions,
+            )
 
 
 def generate_metrics_bytes() -> bytes:

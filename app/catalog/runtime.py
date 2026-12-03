@@ -53,6 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app import telemetry
 from app.catalog import rules as catalog_rules
 from app.catalog import search as catalog_search
 from app.catalog.generator import build_markdown_category_index
@@ -190,7 +191,8 @@ def catalog_narrowing_candidates(catalog: Catalog, question: str,
     Uses search.py's default status filter, so an unreviewed
     (discovered_pending_review) or rejected metric never influences
     retrieval."""
-    results = catalog_search.search(catalog, question, top_n=NARROW_SEARCH_TOP_N)
+    with telemetry.time_pipeline_step("catalog_search"):
+        results = catalog_search.search(catalog, question, top_n=NARROW_SEARCH_TOP_N)
     if not results:
         return NarrowingDecision(confident=False, suggested_paths=frozenset(), top_score=None)
 
@@ -215,7 +217,8 @@ def catalog_metric_candidates(catalog: Catalog, question: str,
                               min_confident_score: float) -> MetricCandidateDecision:
     """Ranked metric candidates for `question`, or `confident=False` (empty
     candidates) on a miss or a top score below `min_confident_score`."""
-    results = catalog_search.search(catalog, question, top_n=NARROW_SEARCH_TOP_N)
+    with telemetry.time_pipeline_step("catalog_search"):
+        results = catalog_search.search(catalog, question, top_n=NARROW_SEARCH_TOP_N)
     if not results:
         return MetricCandidateDecision(confident=False, candidates=(), top_score=None)
 

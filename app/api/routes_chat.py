@@ -523,6 +523,7 @@ async def _unified_chat_impl(
                         ))
 
                 if alert_rule:
+                    telemetry.record_alert_proposal("proposed")
                     session.pending_payload = {"alert_rule": alert_rule}
                     session.last_alert_rule = alert_rule
                 else:
@@ -1224,6 +1225,7 @@ async def confirm_alert_endpoint(
     session = SESSION_STORE.get_or_create(req.session_id)
 
     if not req.confirm:
+        telemetry.record_alert_proposal("discarded")
         session.pending_payload = None
         session.last_alert_rule = None
         return {"status": "discarded"}
@@ -1266,28 +1268,34 @@ async def confirm_alert_endpoint(
             ),
         )
 
-    outcome = create_alert_rule(
-        grafana_url=settings.grafana_url,
-        service_account_token=settings.grafana_service_account_token,
-        folder_uid=folder_uid,
-        datasource_uid=datasource_uid,
-        title=title,
-        condition_query=query,
-        comparison_operator=op,
-        threshold=thresh,
-        for_duration=duration,
-        rule_group=title,
-    )
+    try:
+        outcome = create_alert_rule(
+            grafana_url=settings.grafana_url,
+            service_account_token=settings.grafana_service_account_token,
+            folder_uid=folder_uid,
+            datasource_uid=datasource_uid,
+            title=title,
+            condition_query=query,
+            comparison_operator=op,
+            threshold=thresh,
+            for_duration=duration,
+            rule_group=title,
+        )
+    except Exception:
+        telemetry.record_alert_proposal("failed")
+        raise
 
     logger.info("Alert creation outcome for '%s': %s (uid=%s)", title, outcome.status, outcome.rule_uid)
 
     if outcome.status in ("success", "conflict"):
+        telemetry.record_alert_proposal("confirmed" if outcome.status == "success" else "failed")
         return {
             "status": "created",
             "rule_uid": outcome.rule_uid or "alert-rule",
             "deeplink": outcome.deeplink or f"{settings.grafana_url.rstrip('/')}/alerting/list",
         }
 
+    telemetry.record_alert_proposal("failed")
     return {
         "status": "error",
         "error": outcome.error or "Failed to create alert in Grafana.",

@@ -26,6 +26,7 @@ from typing import Any
 from .datasource import resolve_datasource
 from .prometheus import list_prometheus_label_names, list_prometheus_metric_metadata, list_prometheus_metric_names
 from .promql import build_promql, infer_unit, TARGET_LABEL_CANDIDATES
+from app import telemetry
 from app.auth.policy import (
     classify_impact,
     requires_second_approver,
@@ -345,6 +346,8 @@ class AlertProposalStore:
             item["digest"] = self._digest(item["ir"])
             self._items[pid] = item
             self._audit_lifecycle(previous, item)
+            if previous is None:
+                telemetry.record_alert_proposal("proposed")
             return copy.deepcopy(item)
 
     def _audit_lifecycle(self, previous: dict | None, item: dict) -> None:

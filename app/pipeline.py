@@ -1069,6 +1069,8 @@ def _package_validated(merged: dict, result: "validator.ValidationResult") -> di
     pipeline-level `validation_failed` safety-net contract. Split out of
     `_finalize` so the candidate cascade can inspect the ValidationResult
     (e.g. `candidate_scope_violation`) before deciding whether to retry."""
+    from app import telemetry
+    telemetry.record_validation_result(result.passed)
     if not result.passed:
         logger.warning("Deterministic validation failed for question contract: %s | contract=%r",
                         result.reason, merged)

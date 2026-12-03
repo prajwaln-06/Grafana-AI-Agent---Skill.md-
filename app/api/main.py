@@ -134,7 +134,8 @@ async def _trace_request_id(request: Request, call_next):
     """Attach and echo X-Request-ID across every HTTP request for tracing."""
     request_id = telemetry.resolve_request_id(request.headers.get("x-request-id"))
     request.state.request_id = request_id
-    response = await call_next(request)
+    with telemetry.request_id_scope(request_id):
+        response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
     return response
 

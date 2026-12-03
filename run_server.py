@@ -67,7 +67,8 @@ async def _require_api_key(request: Request, call_next):
 async def _trace_request_id(request: Request, call_next):
     request_id = telemetry.resolve_request_id(request.headers.get("x-request-id"))
     request.state.request_id = request_id
-    response = await call_next(request)
+    with telemetry.request_id_scope(request_id):
+        response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
     return response
 
@@ -277,6 +278,7 @@ async def confirm_alert(body: ConfirmAlertRequest):
             }
         )
         await adk_web_server.session_service.append_event(session=session, event=discard_event)
+        telemetry.record_alert_proposal("discarded")
         _ACTIVE_SESSIONS.discard(body.session_id)
         _update_active_sessions_gauge()
         return {"status": "discarded"}
@@ -321,6 +323,7 @@ async def confirm_alert(body: ConfirmAlertRequest):
         await adk_web_server.session_service.append_event(session=session, event=clear_event)
 
         if outcome.status == "success":
+            telemetry.record_alert_proposal("confirmed")
             _ACTIVE_SESSIONS.discard(body.session_id)
             _update_active_sessions_gauge()
             return {
@@ -329,16 +332,21 @@ async def confirm_alert(body: ConfirmAlertRequest):
                 "deeplink": outcome.deeplink,
             }
         elif outcome.status == "configuration_error":
+            telemetry.record_alert_proposal("failed")
             raise HTTPException(status_code=500, detail=f"Grafana configuration error: {outcome.error}")
         elif outcome.status == "endpoint_unreachable":
+            telemetry.record_alert_proposal("failed")
             raise HTTPException(status_code=502, detail=f"Grafana unreachable: {outcome.error}")
         elif outcome.status == "conflict":
+            telemetry.record_alert_proposal("failed")
             raise HTTPException(status_code=409, detail=f"Conflict: {outcome.error}")
         else:
+            telemetry.record_alert_proposal("failed")
             raise HTTPException(status_code=500, detail=f"Failed to create alert rule: {outcome.error}")
     except HTTPException:
         raise
     except Exception as e:
+        telemetry.record_alert_proposal("failed")
         logger.exception("Failed to create alert rule")
         raise HTTPException(status_code=500, detail=f"Unexpected error: {str(e)}")
 

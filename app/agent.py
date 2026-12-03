@@ -14,7 +14,7 @@ from app.pipeline import (
 )
 from app.catalog.runtime import reload_structured_catalog
 from app.config import get_settings
-from app import executor
+from app import executor, telemetry
 from app.skill_index import SkillIndex
 
 logger = logging.getLogger(__name__)
@@ -50,6 +50,7 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
                 # and then survive until a later request after it is turned
                 # off. Enforce the flag at this second write boundary too.
                 logger.warning("Discarding pending alert proposal because alert-rule creation is disabled")
+                telemetry.record_alert_proposal("discarded")
                 result = {
                     "status": "discarded",
                     "explanation": "Alert-rule creation is currently disabled on this deployment.",
@@ -70,17 +71,21 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
                         service_account_token=settings.grafana_service_account_token,
                     )
                     if outcome.status == "success":
+                        telemetry.record_alert_proposal("confirmed")
                         result = {
                             "status": "created",
                             "rule_uid": outcome.rule_uid,
                             "deeplink": outcome.deeplink,
                         }
                     else:
+                        telemetry.record_alert_proposal("failed")
                         result = {"error": f"Grafana error ({outcome.status}): {outcome.error}"}
                 except Exception as e:
+                    telemetry.record_alert_proposal("failed")
                     logger.exception("Failed to create alert rule")
                     result = {"error": f"Unexpected error: {str(e)}"}
             else:
+                telemetry.record_alert_proposal("discarded")
                 result = {"status": "discarded"}
 
             # Clear state and return confirmation outcome
@@ -161,6 +166,7 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
             return
 
         if needs_conf:
+            telemetry.record_alert_proposal("proposed")
             proposal_entry = None
             if contract.get("status") == "alert_rule_proposed":
                 proposal_entry = contract

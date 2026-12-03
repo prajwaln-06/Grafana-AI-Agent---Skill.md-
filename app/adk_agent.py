@@ -14,6 +14,7 @@ from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types as genai_types
 
+from app import telemetry
 from app.auth.audit import AuditEvent, record_denial
 from app.auth.principal import Principal, get_current_principal, principal_scope
 from app.auth.refresh import authorization_operation
@@ -249,35 +250,46 @@ async def _run_agent_turn(
         "final_response_at": None,
     }
 
-    async with aclosing(
-        runner.run_async(user_id=user_id, session_id=session_id, new_message=message)
-    ) as events:
-        async for event in events:
-            author = getattr(event, "author", "?")
-            for fc in event.get_function_calls():
-                if outcome["first_tool_call_at"] is None:
-                    outcome["first_tool_call_at"] = time.perf_counter()
-                logger.info("LLM tool call -> %s(%s)", fc.name, list((fc.args or {}).keys()))
+    with telemetry.time_pipeline_step("llm_generation"):
+        async with aclosing(
+            runner.run_async(user_id=user_id, session_id=session_id, new_message=message)
+        ) as events:
+            async for event in events:
+                if not getattr(event, "partial", False):
+                    telemetry.record_usage_metadata(getattr(event, "usage_metadata", None))
+                error_code = getattr(event, "error_code", None)
+                if (
+                    isinstance(error_code, (int, str))
+                    and not isinstance(error_code, bool)
+                    and not hasattr(error_code, "_mock_return_value")
+                ):
+                    telemetry.record_llm_api_error(error_code)
 
-            for fr in event.get_function_responses():
-                logger.info("Tool response <- %s", fr.name)
-                if fr.name == "propose_dashboard" and isinstance(fr.response, dict):
-                    outcome["tool_response_at"] = time.perf_counter()
-                    outcome["tool_outcome"] = fr.response
-                    pid = fr.response.get("proposalId")
-                    if pid:
-                        logger.info("propose_dashboard returned proposalId=%s", pid)
-                        outcome["proposal_id"] = pid
+                author = getattr(event, "author", "?")
+                for fc in event.get_function_calls():
+                    if outcome["first_tool_call_at"] is None:
+                        outcome["first_tool_call_at"] = time.perf_counter()
+                    logger.info("LLM tool call -> %s(%s)", fc.name, list((fc.args or {}).keys()))
 
-            if event.is_final_response() and event.content and event.content.parts:
-                for part in event.content.parts:
-                    if part.text:
-                        outcome["final_response_at"] = time.perf_counter()
-                        outcome["final_text"] = part.text
-                        logger.info("Agent final response (author=%s): %s", author, part.text[:200])
+                for fr in event.get_function_responses():
+                    logger.info("Tool response <- %s", fr.name)
+                    if fr.name == "propose_dashboard" and isinstance(fr.response, dict):
+                        outcome["tool_response_at"] = time.perf_counter()
+                        outcome["tool_outcome"] = fr.response
+                        pid = fr.response.get("proposalId")
+                        if pid:
+                            logger.info("propose_dashboard returned proposalId=%s", pid)
+                            outcome["proposal_id"] = pid
 
-            if outcome["proposal_id"] is not None:
-                break
+                if event.is_final_response() and event.content and event.content.parts:
+                    for part in event.content.parts:
+                        if part.text:
+                            outcome["final_response_at"] = time.perf_counter()
+                            outcome["final_text"] = part.text
+                            logger.info("Agent final response (author=%s): %s", author, part.text[:200])
+
+                if outcome["proposal_id"] is not None:
+                    break
 
     return outcome
 
@@ -420,6 +432,13 @@ def run_adk_agent(
             tool_response_at = outcome["tool_response_at"]
             final_response_at = outcome["final_response_at"]
         except Exception as e:
+            code = getattr(e, "code", getattr(e, "status_code", None))
+            if (
+                isinstance(code, (int, str))
+                and not isinstance(code, bool)
+                and not hasattr(code, "_mock_return_value")
+            ):
+                telemetry.record_llm_api_error(code)
             logger.error("Error during ADK agent execution: %s", e, exc_info=True)
             final_text = f"Encountered error while running agent: {str(e)}"
 
