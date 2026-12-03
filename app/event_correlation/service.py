@@ -60,6 +60,9 @@ _TIMESTAMP_LIKE = re.compile(
     r"|\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:\s?(?:Z|z|UTC|GMT|[+-]\d{2}(?::?\d{2})?))?"
     r"|\d{10,13}(?:\.\d+)?"
     r")(?![\d])", re.IGNORECASE)
+# A bare 10-13 digit number is read as an epoch timestamp (unsupported) UNLESS it is explicitly labelled as a job
+# identifier ("job 1721585700", "job_id: 1721585700", "job-id=1721585700"): Slurm job ids can be that long.
+_JOB_LABEL_BEFORE = re.compile(r"\bjob(?:[\s_-]*id)?[\s:=#]*$", re.IGNORECASE)
 # A labelled identifier must contain a digit, so "port state" never yields the "port" 'state'.
 _PORT = re.compile(r"\bport[\s:=]+(?=[A-Za-z0-9_.:-]*\d)([A-Za-z0-9][A-Za-z0-9_.:-]*)", re.IGNORECASE)
 _NEIGHBOR = re.compile(r"\bneighbou?r[\s:=]+(?=[A-Za-z0-9_.:-]*\d)([A-Za-z0-9][A-Za-z0-9_.:-]*)", re.IGNORECASE)
@@ -90,6 +93,13 @@ def _label(rx: re.Pattern, text: str) -> str | None:
     return m.group(1).rstrip(".,:;-") if m else None
 
 
+def _is_labelled_job_id(text: str, match: re.Match) -> bool:
+    """True only for a plain digit string directly preceded by a job label. Dates, clock times and anything with
+    a separator, offset or zone are never job ids, so this cannot excuse an unsupported timestamp."""
+    token = match.group(0)
+    return token.isdigit() and 10 <= len(token) <= 13 and bool(_JOB_LABEL_BEFORE.search(text[:match.start()]))
+
+
 def parse_question(question: str) -> Intent | None:
     """None if the question is not an explicit Slingshot LinkDown question (the agent then does what it always
     did). Otherwise the parsed intent, possibly carrying a `problem` that says what is missing. Pure."""
@@ -98,7 +108,8 @@ def parse_question(question: str) -> Intent | None:
     port, neighbor = _label(_PORT, question), _label(_NEIGHBOR, question)
     stamps = _ISO_UTC.findall(question)
     supported = {m.span() for m in _ISO_UTC.finditer(question)}
-    unsupported = [m.group(0) for m in _TIMESTAMP_LIKE.finditer(question) if m.span() not in supported]
+    unsupported = [m.group(0) for m in _TIMESTAMP_LIKE.finditer(question)
+                   if m.span() not in supported and not _is_labelled_job_id(question, m)]
 
     def problem(code: str, text: str) -> Intent:
         return Intent(port=port, neighbor=neighbor, problem_code=code, problem=f"{text} {TIME_HELP}")

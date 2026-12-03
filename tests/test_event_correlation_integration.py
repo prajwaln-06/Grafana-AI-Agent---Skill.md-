@@ -88,6 +88,7 @@ MIXED = [
     "Slingshot LinkDown between 2026-07-21T18:00:00Z and 19:00:00Z",
     "Slingshot LinkDown between 2026-07-21T18:00:00Z and 20260721T190000Z",
     "Slingshot LinkDown between 2026-07-21T18:00:00Z and 1721585700",
+    "Slingshot LinkDown between 2026-07-21T18:00:00Z and 1721585700123",
     "Slingshot LinkDown between 2026-07-21T19:00:00+02:00 and 2026-07-21T18:00:00Z",   # unsupported first
     "Slingshot LinkDown 2026-07-21T18:00:00Z 2026-07-21T18:30:00Z 2026-07-21T19:00:00+02:00",  # 3rd unsupported
 ]
@@ -113,6 +114,39 @@ def test_a_timestamp_like_token_that_is_not_supported_is_rejected_not_dropped(qu
 def test_supported_timestamps_still_parse_unchanged(question, expected):
     i = service.parse_question(question)
     assert i.problem_code is None and (i.window_start, i.window_end) == expected
+
+
+@pytest.mark.parametrize("label", ["job", "Job", "job_id", "job-id", "job id", "jobid", "job_id:", "job_id=", "job #"])
+@pytest.mark.parametrize("number", ["1721585700", "1721585700123"])         # 10 and 13 digits
+def test_a_labelled_job_id_is_not_an_epoch_timestamp(label, number):
+    i = service.parse_question(f"Slingshot LinkDown at 2026-07-21T18:00:00Z for {label} {number}")
+    assert i.problem_code is None and i.window_start == i.window_end == "2026-07-21T18:00:00Z"
+
+
+@pytest.mark.parametrize("number", ["1721585700", "1721585700123", "1721585700.123"])
+def test_a_standalone_epoch_timestamp_is_still_rejected(number):
+    for q in (f"Slingshot LinkDown at 2026-07-21T18:00:00Z and {number}", f"Slingshot LinkDown {number}",
+              f"Slingshot LinkDown at 2026-07-21T18:00:00Z for job 38646 and {number}"):
+        assert service.parse_question(q).problem_code == "unsupported_timestamp", q
+
+
+@pytest.mark.parametrize("question", [
+    "Slingshot LinkDown at 2026-07-21T18:00:00Z, job 1721585700 and 2026-07-21T19:00:00+02:00",   # job id + offset
+    "Slingshot LinkDown at 2026-07-21T18:00:00Z, job 2026-07-21T19:00:00+02:00",   # a label never excuses a timestamp
+    "Slingshot LinkDown at 2026-07-21T18:00:00Z, job 2026-07-21",
+    "Slingshot LinkDown at 2026-07-21T18:00:00Z, job 19:00",
+    "Slingshot LinkDown at 2026-07-21T18:00:00Z, job 1721585700.5",                # not a plain integer id
+    "Slingshot LinkDown at 2026-07-21T18:00:00Z, jobs 1721585700",                 # only an explicit job label
+    "Slingshot LinkDown at 2026-07-21T18:00:00Z, node 1721585700",
+    "Slingshot LinkDown at 2026-07-21T18:00:00Z, job 38646 1721585700",            # label covers only the next token
+])
+def test_a_job_label_does_not_excuse_other_timestamp_like_tokens(question):
+    assert service.parse_question(question).problem_code == "unsupported_timestamp"
+
+
+def test_labelled_job_ids_end_to_end_run_the_workflow(agent):
+    r = agent.ask("Slingshot LinkDown at 2026-07-21T18:15:00Z for job 1721585700123")[0]["result"]
+    assert r["status"] == "completed" and len(agent.search.searches) > 0
 
 
 def test_identifiers_with_digits_are_not_mistaken_for_timestamps():
