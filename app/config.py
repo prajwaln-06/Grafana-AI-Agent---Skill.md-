@@ -222,35 +222,17 @@ class Settings(GeminiTransportSettings):
     prometheus_timeout_seconds: float = Field(default=15.0)
     opensearch_timeout_seconds: float = Field(default=15.0)
 
-    # --- Slingshot LinkDown -> Slurm job / port-congestion correlation (app/event_correlation/) ---
+    # --- Slingshot LinkDown correlation ---
     event_correlation_enabled: bool = Field(
-        default=False,
-        description="Enable the dedicated Slingshot LinkDown correlation workflow. While False (the default) "
-                    "the agent behaves exactly as before for every question, including ones that mention "
-                    "Slingshot LinkDown. When True, ONLY a question that explicitly names both Slingshot and a "
-                    "LinkDown event is routed to the workflow (deterministic keyword match, no LLM); every other "
-                    "question still takes the normal pipeline.")
+        default=False, description="Route explicit Slingshot LinkDown investigations to the dedicated workflow.")
     event_correlation_cluster: str = Field(
-        default="training-cluster", min_length=1,
-        description="Dataset cluster scope for the correlation workflow, applied as dataset METADATA. The "
-                    "records and metric labels carry no cluster field, so none is read or added to a query; "
-                    "the OpenSearch and Prometheus backends are assumed to be scoped to this cluster.")
+        default="training-cluster", description="Requested correlation dataset scope.")
+    event_correlation_opensearch_cluster: str = Field(
+        default="", description="Operator assertion for the dataset served by OPENSEARCH_URL, including both index families. Required for correlation.")
+    event_correlation_prometheus_cluster: str = Field(
+        default="", description="Operator assertion for the dataset served by PROMETHEUS_URL. Required for correlation.")
     event_correlation_topology_path: str = Field(
-        default="",
-        description="Path to the topology mapping fixture (JSON: a list of rows, or {\"mappings\": [...]}) with "
-                    "cluster, neighbor, node_geoname, slurm_node, slurm_server, valid_from, valid_until. "
-                    "Required when the workflow is enabled; empty means the workflow reports that the "
-                    "topology is not configured and runs no query.")
-    event_correlation_metric_step_seconds: int = Field(
-        default=1, ge=1, le=300,
-        description="Prometheus range-query step for the congestion metric. It must divide 300 s (the "
-                    "5-minute window). The default 1 s is the finest practical step; see "
-                    "app/event_correlation/metric_query.py for why the step matters.")
-    event_correlation_scrape_interval_seconds: int | None = Field(
-        default=None, ge=1,
-        description="The metric's scrape interval, if known. When set, a step coarser than it is rejected and "
-                    "'no elevated sample' results are reported as covering the evaluated points; when unset "
-                    "(the default) such results are explicitly qualified as unconfirmed.")
+        default="", description="Path to the topology JSON fixture. Required for correlation.")
 
     # --- Grafana (alert-rule creation -- SKILL.md Section 12) ---
     alert_rule_creation_enabled: bool = Field(

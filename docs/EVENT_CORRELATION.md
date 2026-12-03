@@ -1,104 +1,81 @@
-# Slingshot LinkDown → Slurm job / port-congestion correlation
+# Slingshot LinkDown correlation
 
-An opt-in workflow that takes one edge-port `LinkDown` event from `slingshot_portstate`, maps its `Neighbor` to a
-Slurm node through a topology mapping, lists the Slurm jobs that overlapped the event on that node, and looks for
-elevated congestion on the same port in the five minutes before the event. It never states that a job failed or
-slowed down: jobs are reported only as **"Potentially affected"**.
+This opt-in workflow selects a Slingshot edge-port LinkDown, resolves its neighbor through a time-valid topology fixture, finds overlapping Slurm jobs, and checks stored congestion samples for that port. A matched job is potentially affected. The event and telemetry leave failure, slowdown, and causation unestablished.
 
-## Rules implemented (from the event-correlation specification)
+## Configuration
 
-| Rule | Implementation |
-|---|---|
-| Event = edge-port `LinkDown`, time = `EventTimestamp` (not `@timestamp`) | `event_query.py` |
-| Topology mapping valid when `valid_from <= T < valid_until`; `Neighbor` is never rewritten (removing `h0` is not a fallback) | `topology.py` |
-| Job overlap `start_time <= T < end_time`, matched on mapped `slurm_server` and `geoname`; jobs de-duplicated by `(server_name, job_id)` | `job_query.py`, `rules.py` |
-| Metric `congestion_rxcongestion_cassini_blockedpercentage{location="<Port>"} > 75` (strictly), window `T-5min … T` inclusive | `metric_query.py` |
-| Metric `switch` label is never equated with the event `Switch`; no cluster field/label is invented (cluster is dataset metadata) | `metric_query.py`, `dataset.py` |
+| Setting | Purpose |
+| --- | --- |
+| EVENT_CORRELATION_ENABLED | Defaults to false. Enables dedicated LinkDown investigations. Ordinary log listings and explanations use the general agent. |
+| EVENT_CORRELATION_CLUSTER | Requested dataset scope. Defaults to training-cluster. |
+| EVENT_CORRELATION_OPENSEARCH_CLUSTER | Required operator assertion for the dataset served by OPENSEARCH_URL, covering both slingshot_portstate and slurm_jobs-*. |
+| EVENT_CORRELATION_PROMETHEUS_CLUSTER | Required independent operator assertion for the dataset served by PROMETHEUS_URL. |
+| EVENT_CORRELATION_TOPOLOGY_PATH | Required local path to the topology JSON file. Use a path visible inside the process or container. |
+| OPENSEARCH_URL and PROMETHEUS_URL | Existing HTTP endpoints. OpenSearch also uses OPENSEARCH_AUTH_USERNAME and OPENSEARCH_AUTH_PASSWORD when supplied. |
+| PIPELINE_TIMEOUT_SECONDS | Overall time budget. Each source timeout is capped by the time remaining before the call. |
 
-## Enabling it
+Point each URL at the intended single-cluster dataset and set its source assertion independently. An assertion is deployment metadata. The response records its provenance as operator_assertion with backend_observed false. If either scope is missing or differs from the requested scope, no source is contacted. The correlation queries carry no cluster field or label. Changing only EVENT_CORRELATION_CLUSTER cannot relabel evidence. Update the endpoint and its assertion together when moving a deployment.
 
-The workflow is **off by default**. With it off, every question takes the existing pipeline exactly as before.
+The old evaluation-step and scrape-interval settings are obsolete. Source samples are read directly. The workflow checks feature configuration on an eligible request before opening either source.
 
-| Setting (env var) | Default | Meaning |
-|---|---|---|
-| `EVENT_CORRELATION_ENABLED` | `false` | Route explicit Slingshot LinkDown questions to this workflow. |
-| `EVENT_CORRELATION_CLUSTER` | `training-cluster` | Dataset scope (metadata only). |
-| `EVENT_CORRELATION_TOPOLOGY_PATH` | empty | JSON file of topology mapping rows. Empty ⇒ the workflow answers "not configured" and runs no query. |
-| `EVENT_CORRELATION_METRIC_STEP_SECONDS` | `1` | Range-query step; must divide 300. |
-| `EVENT_CORRELATION_SCRAPE_INTERVAL_SECONDS` | unset | If known, coarser steps are rejected and results are no longer labelled "scrape interval not confirmed". |
+The topology fixture can be an array or an object with a mappings array. Each mapping needs cluster, neighbor, node_geoname, slurm_node, slurm_server, valid_from, and valid_until. Its validity is checked at EventTimestamp using an inclusive start and exclusive end.
 
-OpenSearch and Prometheus endpoints/credentials are the existing `OPENSEARCH_*` / `PROMETHEUS_*` settings; no new client is used.
+## Asking a question
 
-Topology file: a JSON list of rows, e.g.
+Use an investigation such as:
 
-```json
-[{"cluster": "training-cluster", "neighbor": "x1000c1s0b0n1h0", "node_geoname": "x1000c1s0b0n1",
-  "slurm_node": "nid033", "slurm_server": "training-wlm",
-  "valid_from": "2026-07-21T00:00:00Z", "valid_until": "2026-07-22T00:00:00Z"}]
-```
+- Which jobs were running during the Slingshot LinkDown at 2026-07-21T18:15:00Z, and was there congestion?
+- Investigate the Slingshot LinkDown on port 'x1000c1r3j100p0' at 2026-07-21T18:15:00Z on switch x1000c1r3b0.
 
-The OpenSearch index patterns used (`slingshot_portstate`, `slurm_jobs-*`) come from
-`app/event_correlation/index_registry.json`.
+One ISO-8601 UTC timestamp ending in Z selects an exact EventTimestamp. Two select an inclusive search window. Use one exact identifier per port, switch, or neighbor selector. Single and double quotes are accepted. Malformed or conflicting explicit selectors return needs_clarification before source calls. If the search returns several distinct events, submit a new full question with the intended timestamp and selectors.
 
-## Asking
+OpenSearch matches PortType edge and PortState LinkDown using EventTimestamp. The job query matches the mapped server_name and geoname and requires start_time <= EventTimestamp < end_time. It deduplicates job documents by server_name and job_id. The 200-document cap fails with incomplete_results if the exact total exceeds the returned documents. Safe pagination would need a consistent snapshot and a stable cursor across daily indices. The current workflow keeps the bounded query and withholds partial job findings.
 
-A question is routed only if it names **both** Slingshot and a LinkDown (`linkdown`, `link down`, `link-down`)
-**and** carries the event time as ISO-8601 UTC (`…Z`):
+## Prometheus source samples
 
-* one timestamp → exactly that `EventTimestamp`;
-* two timestamps → the inclusive window between them;
-* no time, more than two, an invalid or inverted one → the response asks for the time and **nothing is queried**.
+The workflow sends an instant request to GET /api/v1/query.
 
-Add `port <Port>` or `neighbor <Neighbor>` to narrow the search. One event per request: if the window contains
-several events, the response lists them and asks which one (`needs_clarification`); none is picked silently.
+~~~promql
+congestion_rxcongestion_cassini_blockedpercentage{location="x1000c1r3j100p0"}[5m2ms]
+~~~
 
-Examples:
+The response matrix contains individual stored timestamps and values. Prometheus range selectors exclude their left boundary and store timestamps at millisecond precision. The workflow rounds the query instant up to the next millisecond when necessary and extends the selector by two milliseconds. Python then retains exactly EventTimestamp - 5 minutes <= sample_timestamp <= EventTimestamp and sample_value > 75. It retains the source label set, folds repeated identical samples by series and source timestamp, and rejects conflicting values at the same timestamp. Series remain distinct under the existing display redaction policy.
 
-* `Which jobs were affected by the Slingshot LinkDown at 2026-07-21T18:15:00Z?`
-* `Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21T19:00:00Z on port x1000c1r3j100p0`
+The result reports present_in_window when a matching series has stored samples in the exact interval. If none exceed 75, it says so. When no matching samples are returned for the window, congestion and the broader existence of a series are unknown. Malformed matrices, incompatible formats, warnings, and timeouts fail the metric stage. There is no evaluation-time fallback.
 
-## Response
+## Execution and deadlines
 
-The agent returns `{"result": {...}}` with `mode: "event_correlation"`, `status`
-(`completed | no_event | needs_clarification | incomplete | topology_unresolved | stage_failed`, or `needs_input` /
-`not_configured` when nothing could be run), an `execution` block (`execution_status` from the existing enum, plus
-the generated queries and whether each was actually executed), the structured `event_correlation` evidence, and a
-`text` rendering. If any stage fails, findings are withheld (no partial correlation) and the failure is reported
-as an error, distinct from a valid empty result.
+The result includes generated queries and the execution status of each stage. The request trace records OpenSearch mapping and search calls, the actual Prometheus expression and evaluation instant, and the outcome of each attempt. A Prometheus connection failure may be retried once with the same parameters while time remains. A failed required stage withholds the correlation findings.
 
-## Running the tests
+An overall deadline returns HTTP 504 with its structured result, timed-out stage, and audit history. An already running blocking request can outlast the deadline. The workflow closes the trace and prevents that operation from advancing to a later stage or publishing a finished result.
 
-```bash
-python3 -m pytest tests/test_event_correlation_*.py -q     # workflow tests (no network)
-python3 -m pytest tests -q                                 # full suite
-# optional: verify Prometheus query semantics against a real binary (skipped when unset)
-PROMETHEUS_DIR=/path/to/prometheus-3.5.0.linux-amd64 python3 -m pytest tests/test_event_correlation_prometheus_live.py -q
-python3 scripts/generate_env_example.py --check            # .env.example matches Settings
-```
+## Reproducible synthetic demo
 
-All workflow tests use in-memory stand-ins for OpenSearch and Prometheus and synthetic documents; none contacts a
-real cluster or the simulator.
+The checked-in fixtures include the topology, the mentor example, a job ending exactly at the event, a second port with a reading of exactly 75, and a port with no event.
 
-## Manual simulator integration (not yet performed)
+From the repository root with project dependencies installed, run:
 
-The simulator was not available while this was built; nothing here has been run against it. To verify:
+~~~powershell
+python scripts/demo_event_correlation.py
+~~~
 
-1. Point `OPENSEARCH_URL` / `PROMETHEUS_URL` (and credentials) at the simulator; set
-   `EVENT_CORRELATION_ENABLED=true` and `EVENT_CORRELATION_TOPOLOGY_PATH` to a mapping file for the simulator's neighbors.
-2. Confirm the real mappings: `slingshot_portstate` and `slurm_jobs-*` field names, and whether the fields are
-   keyword or `text` with `.keyword` (the code reads the mapping and picks the filterable form).
-3. Confirm the metric carries a `location` label equal to the complete `Port` value, and that the backend accepts
-   `timestamp(...)`. If it does not, results are explicitly downgraded to evaluation-time evidence.
-4. Find one real LinkDown `EventTimestamp` and ask the question above with that timestamp. Compare the printed
-   "Generated queries" with what was executed, and the matched jobs with a manual Slurm query.
-5. Set `EVENT_CORRELATION_SCRAPE_INTERVAL_SECONDS` to the simulator's scrape interval (visible at
-   Prometheus `/api/v1/status/config`) and repeat.
-6. Check the negative paths: a timestamp with no event, a neighbor missing from the mapping file, and an
-   unreachable endpoint (each must produce a distinct, explicit status).
+This starts HTTP fixture handlers on loopback, sends requests through the real application API and clients, and asserts the positive correlation, the below-threshold result, and the empty event result. It uses in-process configuration and does not change the local environment file.
 
-## Known limitations
+To send the same requests over HTTP, start:
 
-* Topology comes from a local fixture file; there is no live topology source.
-* One event per request; multi-event correlation is structured for but not implemented.
-* The backend's scrape interval is not read automatically (the existing Prometheus client does not expose it).
-* Job impact is never established; only temporal and node overlap is evidenced.
+~~~powershell
+python scripts/demo_event_correlation.py --serve 8088
+~~~
+
+In another shell, run:
+
+~~~powershell
+$question = "Investigate Slingshot LinkDown on port 'x1000c1r3j100p0' at 2026-07-21T18:15:00Z"
+$result = Invoke-RestMethod http://127.0.0.1:8088/api/v1/query -Method Post -ContentType application/json -Body (@{question=$question} | ConvertTo-Json)
+if ($result.result.status -ne 'completed' -or $result.result.event_correlation.jobs[0].identity.job_id -ne '38646') { throw 'Unexpected positive result' }
+$empty = $question.Replace('j100p0', 'j199p0')
+$result = Invoke-RestMethod http://127.0.0.1:8088/api/v1/query -Method Post -ContentType application/json -Body (@{question=$empty} | ConvertTo-Json)
+if ($result.result.status -ne 'no_event') { throw 'Expected an empty event result' }
+~~~
+
+To exercise a real backfilled Prometheus, set PROMETHEUS_DIR to the directory containing prometheus and promtool, then run python -m pytest tests/test_event_correlation_prometheus_live.py -q. That suite checks both time bounds and the subsecond spike against the binary. The demo and backfill suite use synthetic records. The existing simulator needs its own suitable index families, telemetry, and topology fixture before simulator integration can be verified.

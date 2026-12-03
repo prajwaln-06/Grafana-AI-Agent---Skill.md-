@@ -1,0 +1,11 @@
+[
+  {
+    "cluster": "training-cluster",
+    "neighbor": "x1000c1s0b0n1h0",
+    "node_geoname": "x1000c1s0b0n1",
+    "slurm_node": "nid033",
+    "slurm_server": "training-wlm",
+    "valid_from": "2026-07-21T00:00:00Z",
+    "valid_until": "2026-07-22T00:00:00Z"
+  }
+]

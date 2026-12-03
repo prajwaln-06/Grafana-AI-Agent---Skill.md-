@@ -63,7 +63,7 @@ class ExecutionOutcome:
 
 def search(base_url: str, index_pattern: str, dsl_body: dict,
            timeout: float = DEFAULT_TIMEOUT_SECONDS,
-           auth: tuple[str, str] | None = None) -> ExecutionOutcome:
+           auth: tuple[str, str] | None = None, *, filter_response: bool = True) -> ExecutionOutcome:
     """
     POST /<index_pattern>/_search with the given DSL body. Handles BOTH a
     plain document search (no `aggs` key -- returns hits) and an aggregation
@@ -80,9 +80,9 @@ def search(base_url: str, index_pattern: str, dsl_body: dict,
     """
     url = f"{base_url.rstrip('/')}/{index_pattern}/_search"
     request = {"json": dsl_body, "timeout": timeout, "auth": auth}
-    if dsl_body.get("size") == 0:
+    if filter_response and dsl_body.get("size") == 0:
         request["params"] = {"filter_path": _RESPONSE_FIELDS}
-    elif isinstance(dsl_body.get("_source"), list) or dsl_body.get("_source") is False:
+    elif filter_response and (isinstance(dsl_body.get("_source"), list) or dsl_body.get("_source") is False):
         fields = f"{_RESPONSE_FIELDS},{_PROJECTED_HITS}"
         if any(isinstance(item, dict) and "_score" in item for item in dsl_body.get("sort", [])):
             fields += ",hits.hits._score"
@@ -159,7 +159,7 @@ def list_indices(base_url: str, timeout: float = DEFAULT_TIMEOUT_SECONDS,
 
 def get_field_mapping(base_url: str, index_pattern: str,
                        timeout: float = DEFAULT_TIMEOUT_SECONDS,
-                       auth: tuple[str, str] | None = None) -> dict | None:
+                       auth: tuple[str, str] | None = None, *, raise_on_timeout: bool = False) -> dict | None:
     """GET /<index_pattern>/_mapping -- returns the raw mapping response
     (keyed by concrete index name, each with a `mappings.properties` tree),
     or None on failure. This is what discover_attribute_keys() parses."""
@@ -168,6 +168,10 @@ def get_field_mapping(base_url: str, index_pattern: str,
         resp = _get_session().get(url, timeout=timeout, auth=auth)
         resp.raise_for_status()
         return resp.json()
+    except requests.exceptions.Timeout:
+        if raise_on_timeout:
+            raise TimeoutError('OpenSearch mapping request exceeded its transport timeout.') from None
+        return None
     except (requests.exceptions.RequestException, ValueError):
         return None
 

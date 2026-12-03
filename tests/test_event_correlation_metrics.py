@@ -16,8 +16,8 @@ PORT = EV.port
 
 
 def run(samples=(), event=EV, **kw):
-    a = metric_adapter(samples, **{k: kw.pop(k) for k in ("lookback_seconds",) if k in kw})
-    return a, mq.fetch_metric(a, DS, event, **kw)
+    a = metric_adapter(samples)
+    return a, mq.fetch_metric(a, DS, event)
 
 
 def ts(h, m, s=0):
@@ -44,7 +44,7 @@ def epoch(s):
 
 def test_promql_is_the_documents_expression_with_the_complete_port():
     q = mq.build_metric_query(DS, EV)
-    assert q.promql == 'congestion_rxcongestion_cassini_blockedpercentage{location="x1000c1r3j100p0"} > 75'
+    assert q.promql == 'congestion_rxcongestion_cassini_blockedpercentage{location="x1000c1r3j100p0"}[5m2ms]'
     assert q.promql.startswith(METRIC_NAME)
 
 
@@ -62,17 +62,17 @@ def test_switch_label_is_not_derived_from_the_event_switch():
 def test_interval_is_event_time_minus_five_minutes_through_event_time():
     q = mq.build_metric_query(DS, EV)
     assert (q.start, q.end) == metric_window(T) == (parse_utc(ts(18, 10)), parse_utc(ts(18, 15)))
-    assert q.as_dict()["time_range"] == {"start": ts(18, 10), "end": ts(18, 15), "step_seconds": 1}
+    assert q.as_dict()["time_range"] == {"start": ts(18, 10), "end": ts(18, 15)}
 
 
 def test_label_value_is_escaped_safely():
     evil = 'x"} or vector(1) # \\'
     ev = SlingshotEvent.from_source({**EVENT, "Port": evil}, DS)
     q = mq.build_metric_query(DS, ev)
-    assert q.promql == f'{METRIC_NAME}{{location="x\\"}} or vector(1) # \\\\"}} > 75'
+    assert q.promql == f'{METRIC_NAME}{{location="x\\"}} or vector(1) # \\\\"}}[5m2ms]'
     # the stand-in parses the escaped literal back to exactly the original string
     a = metric_adapter([metric_sample(location=evil)])
-    assert a.query_range(q.promql, q.start, q.end, 60).status in ("success", "empty_result")
+    assert a.query_instant(q.promql, q.instant).status == "success"
 
 
 @pytest.mark.parametrize("bad", ["", "  ", "a\nb", "a\x00b", "a\tb"])
@@ -81,15 +81,21 @@ def test_unusable_port_values_generate_no_query(bad):
         mq.escape_label_value(bad)
 
 
-@pytest.mark.parametrize("step", [0, -60, 7, 45, 600, True, 1.5])
-def test_step_must_be_a_positive_integer_dividing_the_window(step):
-    with pytest.raises(mq.MetricQueryError):
-        mq.build_metric_query(DS, EV, step_seconds=step)
+@pytest.mark.parametrize("fraction", ["000001", "000999", "001", "999001", "999999", "01", "1"])
+def test_selector_covers_the_exact_window_without_an_evaluation_step(fraction):
+    ev = SlingshotEvent.from_source({**EVENT, "EventTimestamp": f"2026-07-21T18:15:00.{fraction}Z"}, DS)
+    q = mq.build_metric_query(DS, ev)
+    from datetime import timedelta
+    assert q.instant >= q.end
+    assert q.instant.microsecond % 1000 == 0
+    assert q.instant - timedelta(minutes=5, milliseconds=2) < q.start
+    assert "step_seconds" not in q.as_dict()["time_range"]
 
 
-def test_a_rejected_step_is_a_stage_failure_and_nothing_is_executed():
+def test_a_rejected_location_is_a_stage_failure_and_nothing_is_executed():
     a = metric_adapter([metric_sample()])
-    r = mq.fetch_metric(a, DS, EV, step_seconds=7)
+    event = SlingshotEvent.from_source({**EVENT, "Port": "bad\nport"}, DS)
+    r = mq.fetch_metric(a, DS, event)
     assert not r.ok and r.failure.stage == "metric_query" and r.failure.code == "invalid_metric_request"
     assert a.queries == [] and r.execution is None
 
@@ -108,19 +114,18 @@ def test_other_cluster_event_is_rejected():
 def test_the_production_port_uses_the_existing_prometheus_client(monkeypatch):
     seen, calls = {}, []
 
-    def fake(base_url, promql, start, end, step, timeout=None):
+    def fake(base_url, promql, instant, timeout=None):
         calls.append(promql)
-        seen.update(base_url=base_url, promql=promql, start=start, end=end, step=step, timeout=timeout)
+        seen.update(base_url=base_url, promql=promql, instant=instant, timeout=timeout)
         return outcome("empty_result", {"resultType": "matrix", "result": []})
 
-    monkeypatch.setattr(prometheus_client, "query_range", fake)
+    monkeypatch.setattr(prometheus_client, "query_instant", fake)
     s = Settings(prometheus_url="http://user:secret@prom.example:9090", prometheus_timeout_seconds=3.0)
     port = mq.PrometheusClientPort(s)
     r = mq.fetch_metric(port, DS, EV)
     assert r.ok and r.series == ()
     assert seen["base_url"] == "http://user:secret@prom.example:9090" and seen["timeout"] == 3.0
-    assert calls == [mq.build_promql(PORT), mq.build_timestamp_promql(PORT)]   # both through the one existing client
-    assert seen["step"] == 1
+    assert calls == [mq.build_promql(PORT)] and seen["instant"] == T
     assert r.execution.block["endpoint"] == "http://prom.example:9090"   # credentials never echoed
     assert "secret" not in str(r.execution.block)
 
@@ -140,7 +145,7 @@ def test_value_greater_than_75_is_evidence():
 def test_value_exactly_75_is_not_elevated():
     _, r = run([metric_sample(value=75)])
     assert r.ok and r.evidence == () and r.series == ()
-    assert r.execution.status == mq.EMPTY
+    assert r.execution.status == mq.SUCCESS and r.sampling["presence"] == "present_in_window"
 
 
 def test_value_below_75_is_not_elevated():
@@ -153,7 +158,7 @@ def test_python_recheck_rejects_75_even_if_the_backend_returned_it():
     a.raw_data_override = matrix(one_series([[epoch(ts(18, 14)), "75"], [epoch(ts(18, 13)), "75.0001"]]))
     r = mq.fetch_metric(a, DS, EV)
     assert [e.sample.value for e in r.evidence] == [75.0001]
-    assert [(x.reason, x.value) for x in r.exclusions] == [("not_elevated", 75.0)]
+    assert r.sampling["samples_in_window"] == 2
 
 
 def test_example_sample_from_the_document():
@@ -266,12 +271,12 @@ def test_a_series_without_elevated_samples_is_not_reported_as_evidence():
     assert [dict(s.labels)["group"] for s in r.series] == ["0"]
 
 
-def test_duplicate_label_sets_in_a_response_are_malformed():
+def test_identical_repeated_samples_are_deduplicated_across_series_entries():
     a = metric_adapter()
     s = one_series([[epoch(ts(18, 14)), "100"]])
     a.raw_data_override = matrix(s, dict(s))
     r = mq.fetch_metric(a, DS, EV)
-    assert not r.ok and r.failure.code == "endpoint_error" and "duplicate" in r.failure.message
+    assert r.ok and len(r.evidence) == 1 and r.sampling["samples_in_window"] == 1
 
 
 # ---- empty vs failure ----------------------------------------------------------------
@@ -279,7 +284,7 @@ def test_duplicate_label_sets_in_a_response_are_malformed():
 def test_empty_successful_response_is_a_valid_result_not_a_failure():
     a, r = run([])
     assert r.ok and r.failure is None and r.series == () and r.evidence == ()
-    assert r.execution.status == mq.EMPTY and r.execution.query.executed and len(a.queries) == 2   # primary + companion
+    assert r.execution.status == mq.EMPTY and r.execution.query.executed and len(a.queries) == 1
     assert r.execution.block["execution_status"] == "empty_result"
 
 
@@ -345,9 +350,9 @@ def test_malformed_responses_are_failures_never_empty(raw):
 def test_success_status_with_no_series_and_empty_with_series_are_malformed():
     a = metric_adapter()
     a.override = outcome("success", matrix())
-    assert "no series" in mq.fetch_metric(a, DS, EV).failure.message
+    assert "status disagrees" in mq.fetch_metric(a, DS, EV).failure.message
     a.override = outcome("empty_result", matrix(one_series([[1, "100"]])))
-    assert "contains series" in mq.fetch_metric(a, DS, EV).failure.message
+    assert "status disagrees" in mq.fetch_metric(a, DS, EV).failure.message
 
 
 def test_error_text_is_redacted():
@@ -359,26 +364,26 @@ def test_error_text_is_redacted():
 
 # ---- timestamp semantics and step (design assumptions, tested) -----------------------
 
-def test_both_window_bounds_are_evaluation_points_for_the_default_step():
-    a, _ = run([])
-    (_, start, end, step), _companion = a.queries
-    assert (start, end, step) == (parse_utc(ts(18, 10)), parse_utc(ts(18, 15)), 1)
-    assert (end - start).total_seconds() % step == 0
+def test_both_window_bounds_are_requested_in_one_instant_query():
+    a, r = run([])
+    assert a.queries == [(mq.build_promql(PORT), T)]
+    assert r.execution.query.start == parse_utc(ts(18, 10))
+    assert r.execution.query.end == T
 
 
-@pytest.mark.parametrize("step", [15, 30, 60, 100, 300])
-def test_any_dividing_step_evaluates_both_bounds(step):
-    _, r = run([metric_sample(timestamp=ts(18, 10)), metric_sample(timestamp=ts(18, 15))], step_seconds=step)
-    assert [e.sample.timestamp for e in r.evidence] == [parse_utc(ts(18, 10)), T]
+@pytest.mark.parametrize("fraction", ["001", "01", "1", "123", "999"])
+def test_fractional_event_time_includes_both_exact_bounds(fraction):
+    ev = SlingshotEvent.from_source({**EVENT, "EventTimestamp": f"2026-07-21T18:15:00.{fraction}Z"}, DS)
+    lo, hi = metric_window(ev.event_timestamp)
+    _, r = run([metric_sample(timestamp=lo), metric_sample(timestamp=hi)], event=ev)
+    assert [e.sample.timestamp for e in r.evidence] == [lo, hi]
 
 
-def test_a_widened_step_fails_the_stage_instead_of_reporting_findings():
+def test_an_altered_source_request_fails_the_stage_instead_of_reporting_findings():
     a = metric_adapter([metric_sample()])
-    a.step_widened = True
+    a.override = outcome("success", matrix(one_series([[T.timestamp(), "100"]])), widened=True)
     r = mq.fetch_metric(a, DS, EV)
-    assert not r.ok and r.failure.code == "step_widened"
-    assert r.execution.step_widened is True and r.execution.block["metadata"]["step_widened"] is True
-    assert r.evidence == ()                                  # no partial findings from an unreliable grid
+    assert not r.ok and r.failure.code == "endpoint_error" and r.evidence == ()
 
 
 # ---- execution metadata --------------------------------------------------------------
@@ -389,10 +394,10 @@ def test_generated_query_resolved_interval_endpoint_and_metadata_are_preserved()
     assert ex.ok and ex.query.executed is True
     b = ex.block
     assert b["execution_status"] == "success" and b["endpoint"] == "local://in-memory-prometheus"
-    assert b["resolved_time_range"] == {"start": ts(18, 10), "end": ts(18, 15), "step_seconds": 1}
+    assert b["resolved_time_range"] == {"start": ts(18, 10), "end": ts(18, 15)}
     assert b["result_type"] == "matrix" and b["fetched_at"].endswith("Z")
     m = b["metadata"]
-    assert (m["series_returned"], m["points_returned"], m["evidence_points"], m["step_widened"]) == (1, 1, 1, False)
+    assert m["method"] == "instant_range_vector" and m["samples_in_window"] == 1
     qd = ex.query.as_dict()
     assert qd["data_source"] == "prometheus" and qd["query"] == mq.build_promql(PORT) and qd["executed"] is True
 
@@ -408,4 +413,4 @@ def test_adapter_rejects_expressions_outside_the_closed_template():
     a = metric_adapter([METRIC_SAMPLE])
     for bad in ("up", 'm{location=~"a.*"} > 75', f'{METRIC_NAME}{{location="x"}} > 75 or vector(1)'):
         with pytest.raises(UnsupportedQueryError):
-            a.query_range(bad, parse_utc(ts(18, 10)), T, 60)
+            a.query_instant(bad, T)

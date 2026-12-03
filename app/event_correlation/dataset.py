@@ -1,8 +1,8 @@
 """Dataset scope.
 
 The source records and metric labels carry no cluster field. Cluster scope is
-therefore supplied as dataset metadata and applied by the backend, never read
-from (or invented in) source documents or Prometheus labels.
+therefore supplied separately as dataset metadata. The agent validates the
+operator's independent source assertions before joining records.
 """
 from __future__ import annotations
 

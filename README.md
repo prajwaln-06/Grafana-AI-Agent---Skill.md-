@@ -252,10 +252,9 @@ on `POST /api/v1/admin/reload-skill`.
 
 ## Slingshot LinkDown correlation (opt-in)
 
-An explicit "Slingshot LinkDown at <ISO-UTC time>" question can be answered by a dedicated, deterministic
-workflow (event → topology → Slurm jobs → congestion metric) instead of the generic pipeline. Off by default
-(`EVENT_CORRELATION_ENABLED`); see [docs/EVENT_CORRELATION.md](docs/EVENT_CORRELATION.md) for settings, how to ask,
-how to run its tests and the manual simulator checks. Not yet run against the simulator.
+A Slingshot LinkDown investigation can use the dedicated workflow to resolve the neighbor, find overlapping
+Slurm jobs, and examine stored port congestion samples. The feature defaults off. The runbook covers source-scope
+assertions, settings, and a self-contained synthetic demo. See [docs/EVENT_CORRELATION.md](docs/EVENT_CORRELATION.md).
 
 ## What's implemented vs. pending
 

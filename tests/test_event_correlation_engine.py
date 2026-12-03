@@ -39,7 +39,7 @@ def go(docs=None, samples=None, topo=TOPO, req=REQ, search=None, metric=None, **
 
 
 class FailNth(LocalSearchAdapter):
-    """Fails the nth search (1-based) with `outcome`; mappings and other searches work."""
+    """Fails the nth search. Mappings and other searches still work."""
     def __init__(self, nth, outcome, docs):
         super().__init__(docs, mappings={"slingshot_portstate": portstate_mapping(), "slurm_jobs-*": jobs_mapping()})
         self.nth, self.outcome = nth, outcome
@@ -67,10 +67,9 @@ def test_full_successful_correlation_matches_the_documents_expected_output():
 
 def test_each_source_is_queried_once_in_order_and_the_queries_are_marked_executed():
     s, m, r = go()
-    assert [q["stage"] for q in r.generated_queries] == ["event_query", "job_query", "metric_query",
-                                                          "metric_timestamp_query"]
+    assert [q["stage"] for q in r.generated_queries] == ["event_query", "job_query", "metric_query"]
     assert all(q["executed"] is True for q in r.generated_queries)
-    assert len(s.searches) == 2 and len(m.queries) == 2          # the document's query + the timestamp() companion
+    assert len(s.searches) == 2 and len(m.queries) == 1
 
 
 def test_assessment_never_claims_failure_causation_or_slowdown():
@@ -131,7 +130,7 @@ def test_ambiguous_topology_chooses_nothing():
 def test_no_overlapping_jobs_is_valid_and_the_metric_stage_still_runs():
     _, m, r = go([event(), job(end_time="2026-07-21T18:15:00Z")])          # end is exclusive
     assert r.status == S.COMPLETED.value and r.jobs == () and len(r.metric_evidence) == 1
-    assert r.assessment_code == "no_overlapping_job_elevated_congestion" and len(m.queries) == 2
+    assert r.assessment_code == "no_overlapping_job_elevated_congestion" and len(m.queries) == 1
     assert stage(r, "job_query").outcome == "completed_empty"
     assert "Overlapping job:   none" in format_result(r)
 
@@ -141,13 +140,13 @@ def test_no_elevated_samples_is_valid_and_not_a_failure():
     assert r.status == S.COMPLETED.value and r.metric_evidence == () and len(r.jobs) == 1
     assert r.assessment_code == "potentially_affected_no_elevated_congestion"
     assert stage(r, "metric_query").outcome == "completed_empty"
-    assert "no value > 75 found at the evaluated points (step 1s; scrape interval not confirmed)" in format_result(r)
+    assert "samples were present, and none exceeded 75" in format_result(r)
 
 
 def test_nothing_found_anywhere_is_still_a_completed_result_with_a_limited_statement():
     _, _, r = go([event()], samples=[])
-    assert r.status == S.COMPLETED.value and r.assessment_code == "no_overlapping_job_no_elevated_congestion"
-    assert "limited to the data sources and rules used" in r.assessment
+    assert r.status == S.COMPLETED.value and r.assessment_code == "no_overlapping_job_congestion_unknown"
+    assert "Congestion is unknown" in r.assessment
 
 
 @pytest.mark.parametrize("jobs,metric,code", [(1, 1, "potentially_affected_with_elevated_congestion"),
@@ -206,7 +205,8 @@ def test_disagreeing_duplicate_documents_are_reported():
 
 def test_job_outcome_missing_is_not_invented():
     d = [event(), job()]
-    d[1][2].pop("job_state"); d[1][2].pop("exit_code")
+    d[1][2].pop("job_state")
+    d[1][2].pop("exit_code")
     _, _, r = go(d)
     assert "Job outcome:       not reported" in format_result(r)
 
@@ -220,6 +220,14 @@ def test_multiple_metric_series_are_listed_separately_with_their_labels():
     assert "value 100 at 2026-07-21T18:14:00Z on the same port [group=0, location=x1000c1r3j100p0" in text
     assert "group=1" in text and "value 90" in text
     assert "average" not in text.lower() and "sum" not in text.lower().split("assumptions")[0]
+
+
+def test_series_with_masked_label_values_remain_distinguishable_in_the_response():
+    samples = [metric_sample(instance="10.8.1.10"), metric_sample(instance="10.8.1.11")]
+    _, _, result = go(samples=samples)
+    series = result_to_dict(result)["metric"]["series"]
+    assert [s["labels"]["instance"] for s in series] == ["[REDACTED_IP]", "[REDACTED_IP]"]
+    assert [s["series_id"] for s in series] == [1, 2]
 
 
 def test_metric_for_another_port_is_not_evidence():
@@ -282,7 +290,8 @@ def test_job_stage_invalid_document_fails_the_stage():
     (prometheus_client.ExecutionOutcome(status="endpoint_unreachable", error="refused"), "endpoint_unreachable"),
     (prometheus_client.ExecutionOutcome(status="endpoint_error", error="500"), "endpoint_error")])
 def test_metric_stage_failure_withholds_the_job_findings_that_did_complete(outcome, code):
-    m = metric_adapter([METRIC_SAMPLE]); m.override = outcome
+    m = metric_adapter([METRIC_SAMPLE])
+    m.override = outcome
     s, _, r = go(metric=m)
     assert_no_findings(r, "metric_query", code)
     assert stage(r, "job_query").outcome == "completed"               # it ran, but its findings are not presented
@@ -292,19 +301,21 @@ def test_metric_stage_failure_withholds_the_job_findings_that_did_complete(outco
 
 
 def test_metric_stage_malformed_response_is_a_failure_not_empty():
-    m = metric_adapter(); m.raw_data_override = {"resultType": "matrix", "result": "nope"}
+    m = metric_adapter()
+    m.raw_data_override = {"resultType": "matrix", "result": "nope"}
     _, _, r = go(metric=m)
     assert_no_findings(r, "metric_query", "endpoint_error")
 
 
-def test_metric_stage_widened_step_is_a_failure():
-    m = metric_adapter([METRIC_SAMPLE]); m.step_widened = True
+def test_metric_stage_altered_request_is_a_failure():
+    m = metric_adapter([METRIC_SAMPLE])
+    m.override = prometheus_client.ExecutionOutcome(status="success", step_widened=True)
     _, _, r = go(metric=m)
-    assert_no_findings(r, "metric_query", "step_widened")
+    assert_no_findings(r, "metric_query", "endpoint_error")
 
 
 def test_metric_request_rejected_before_execution_is_not_reported_as_executed():
-    s, m, r = go(metric_step_seconds=7)
+    s, m, r = go([event(Port="port\ninvalid"), job()])
     assert_no_findings(r, "metric_query", "invalid_metric_request")
     assert m.queries == [] and stage(r, "metric_query").executed is False
     assert all(q["stage"] != "metric_query" for q in r.generated_queries)
@@ -312,7 +323,8 @@ def test_metric_request_rejected_before_execution_is_not_reported_as_executed():
 
 def test_failed_empty_distinction_is_visible_in_the_stage_records():
     _, _, empty = go(samples=[])
-    m = metric_adapter(); m.override = prometheus_client.ExecutionOutcome(status="timeout", error="x")
+    m = metric_adapter()
+    m.override = prometheus_client.ExecutionOutcome(status="timeout", error="x")
     _, _, failed = go(metric=m)
     assert stage(empty, "metric_query").outcome == "completed_empty" and empty.failure is None
     assert stage(failed, "metric_query").outcome == "failed" and failed.failure is not None
@@ -340,13 +352,12 @@ def test_evidence_is_complete_for_a_successful_run():
     smp = d["metric"]["series"][0]["samples"][0]
     assert smp["time_comparison"]["lower_inclusive"] and smp["time_comparison"]["upper_inclusive"]
     assert d["metric"]["series"][0]["labels"]["switch"] == "x1000c1r3"
-    assert [q["executed"] for q in d["generated_queries"]] == [True, True, True, True]
-    assert {e["stage"] for e in d["executions"]} == {"event_query", "topology_lookup", "job_query", "metric_query",
-                                                     "metric_timestamp_query"}
+    assert [q["executed"] for q in d["generated_queries"]] == [True, True, True]
+    assert {e["stage"] for e in d["executions"]} == {"event_query", "topology_lookup", "job_query", "metric_query"}
     for e in d["executions"]:
         assert "execution_status" in e and "resolved_time_range" in e
     assert d["executions"][3]["endpoint"] and d["executions"][3]["fetched_at"]
-    assert d["metric"]["timestamp_basis"] == "sample_time" and d["metric"]["sampling"]["recovery"]["status"] == "recovered"
+    assert d["metric"]["timestamp_basis"] == "sample_time" and d["metric"]["sampling"]["method"] == "instant_range_vector"
     assert d["dataset"] == {"cluster": "training-cluster", "source": "dataset_metadata"}
     assert d["assumptions"] and d["limitations"] and d["assessment"]["code"]
     json.dumps(d)                                                       # the structured result is serialisable
@@ -359,9 +370,10 @@ def test_prometheus_query_has_no_cluster_label_and_opensearch_queries_have_no_cl
 
 
 def test_the_text_shows_what_was_actually_executed():
-    _, _, r = go(); text = format_result(r)
-    assert text.count("[executed]") == 4 and "NOT executed" not in text
-    assert 'congestion_rxcongestion_cassini_blockedpercentage{location="x1000c1r3j100p0"} > 75' in text
+    _, _, r = go()
+    text = format_result(r)
+    assert text.count("[executed]") == 3 and "NOT executed" not in text
+    assert 'congestion_rxcongestion_cassini_blockedpercentage{location="x1000c1r3j100p0"}[5m2ms]' in text
 
 
 def test_other_cluster_data_is_not_used():
@@ -389,7 +401,8 @@ def test_redaction_can_be_switched_off_by_policy():
 
 
 def test_error_text_in_the_failure_output_is_redacted():
-    m = metric_adapter(); m.override = prometheus_client.ExecutionOutcome(status="endpoint_error", error="denied for user alice at 10.9.8.7")
+    m = metric_adapter()
+    m.override = prometheus_client.ExecutionOutcome(status="endpoint_error", error="denied for user alice at 10.9.8.7")
     _, _, r = go(metric=m)
     out = format_result(r)
     assert "alice" not in out and "10.9.8.7" not in out

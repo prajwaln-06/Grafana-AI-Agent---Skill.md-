@@ -41,19 +41,20 @@ class EventRequest:
     port: str | None = None
     neighbor: str | None = None
     max_events: int = DEFAULT_MAX_EVENTS
+    switch: str | None = None
 
     @classmethod
     def create(cls, dataset: DatasetContext, window_start, window_end, *, port: str | None = None,
-               neighbor: str | None = None, max_events: int = DEFAULT_MAX_EVENTS) -> "EventRequest":
+               neighbor: str | None = None, switch: str | None = None, max_events: int = DEFAULT_MAX_EVENTS) -> "EventRequest":
         start, end = parse_utc(window_start, "window_start"), parse_utc(window_end, "window_end")
         if end < start:
             raise EventQueryError("window_end is before window_start")
-        for name, val in (("port", port), ("neighbor", neighbor)):
+        for name, val in (("port", port), ("neighbor", neighbor), ("switch", switch)):
             if val is not None and (not isinstance(val, str) or not val.strip()):
                 raise EventQueryError(f"{name} must be a non-empty string when given")
         if isinstance(max_events, bool) or not isinstance(max_events, int) or not 2 <= max_events <= 500:
             raise EventQueryError("max_events must be an integer between 2 and 500")
-        return cls(dataset, start, end, port, neighbor, max_events)
+        return cls(dataset, start, end, port, neighbor, max_events, switch)
 
 
 def build_event_query(request: EventRequest, fields: PhysicalFields, entry: PatternEntry) -> GeneratedQuery:
@@ -67,6 +68,8 @@ def build_event_query(request: EventRequest, fields: PhysicalFields, entry: Patt
     ]
     if request.port is not None:
         filters.append({"term": {fields.exact("Port"): request.port}})
+    if request.switch is not None:
+        filters.append({"term": {fields.exact("Switch"): request.switch}})
     if request.neighbor is not None:
         filters.append({"term": {fields.exact("Neighbor"): request.neighbor}})
     filters.append({"range": {ts: {"gte": format_utc(request.window_start), "lte": format_utc(request.window_end)}}})
@@ -107,7 +110,8 @@ def fetch_events(port: SearchPort, request: EventRequest, *, registry: IndexRegi
         return EventFetchResult(request=request, failure=StageFailure(STAGE, code, message), **kw)
 
     try:
-        fields = fetch_physical_fields(port, SLINGSHOT_PORTSTATE, entry, exact=EXACT_FIELDS, dates=DATE_FIELDS)
+        exact = (*EXACT_FIELDS, "Switch") if request.switch is not None else EXACT_FIELDS
+        fields = fetch_physical_fields(port, SLINGSHOT_PORTSTATE, entry, exact=exact, dates=DATE_FIELDS)
         query = build_event_query(request, fields, entry)
     except (FieldResolutionError, EventQueryError) as exc:
         return fail(exc.code, str(exc))
@@ -133,6 +137,8 @@ def fetch_events(port: SearchPort, request: EventRequest, *, registry: IndexRegi
             excluded.append(("outside_window", ident))
         elif request.port is not None and ev.port != request.port:
             excluded.append(("port_mismatch", ident))
+        elif request.switch is not None and ev.switch != request.switch:
+            excluded.append(("switch_mismatch", ident))
         elif request.neighbor is not None and ev.neighbor != request.neighbor:
             excluded.append(("neighbor_mismatch", ident))
         else:

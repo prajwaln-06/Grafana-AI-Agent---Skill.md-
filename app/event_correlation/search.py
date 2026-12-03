@@ -11,6 +11,7 @@ A query is reported as executed only if the port was actually called.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import re
 from datetime import datetime, timezone
 from typing import Any, Protocol
 from urllib.parse import urlsplit, urlunsplit
@@ -19,6 +20,7 @@ from app import opensearch_client
 from app.config import Settings
 from app.event_correlation.dataset import DatasetContext
 from app.event_correlation.errors import InvalidTimestampError
+from app.event_correlation.execution import ExecutionTrace, search_stage
 from app.event_correlation.timeutil import format_utc, parse_utc
 from app.opensearch_catalog.redaction import RedactionPolicy, safe_diagnostic
 from app.opensearch_catalog.registry import PatternEntry
@@ -48,33 +50,62 @@ def strip_url_credentials(url: str) -> str:
     """An endpoint is echoed in the evidence; never echo credentials embedded in the URL."""
     try:
         parts = urlsplit(url)
-        if parts.username is None and parts.password is None:
-            return url
         host = parts.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
         if parts.port:
             host = f"{host}:{parts.port}"
-        return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
+        return urlunsplit((parts.scheme, host, "", "", ""))
     except ValueError:
         return "[unparseable endpoint]"
 
 
-class ClientSearchPort:
-    """The production port: the existing OpenSearch client with the app settings."""
+_URL_IN_DIAGNOSTIC = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
+_SECRET_IN_DIAGNOSTIC = re.compile(
+    r"(\b(?:authorization|[a-z_-]*api[-_ ]?key|password|(?:access[-_ ]?)?token)\b\s*[:=]\s*"
+    r"(?:bearer\s+|basic\s+)?)[^\s,;]+", re.IGNORECASE,
+)
 
-    def __init__(self, settings: Settings):
+
+def source_diagnostic(error: str | None, policy: RedactionPolicy) -> str | None:
+    if error is None:
+        return None
+    cleaned = _URL_IN_DIAGNOSTIC.sub("[backend URL]", str(error))
+    return safe_diagnostic(_SECRET_IN_DIAGNOSTIC.sub(r"\1[redacted]", cleaned), policy)
+
+
+class ClientSearchPort:
+    """The existing OpenSearch client with bounded per-request timeouts."""
+
+    def __init__(self, settings: Settings, trace: ExecutionTrace | None = None):
         self._s = settings
+        self._trace = trace
         self.endpoint = strip_url_credentials(settings.opensearch_url)
         self.redaction_policy = RedactionPolicy(mask_usernames=settings.opensearch_redact_usernames,
                                                 ip_mode=settings.opensearch_redact_ip_mode)
 
     def search(self, index_pattern: str, body: dict) -> opensearch_client.ExecutionOutcome:
-        return opensearch_client.search(self._s.opensearch_url, index_pattern, body,
-                                        timeout=self._s.opensearch_timeout_seconds, auth=self._s.opensearch_auth)
+        def request(timeout):
+            return opensearch_client.search(self._s.opensearch_url, index_pattern, body,
+                                            timeout=timeout, auth=self._s.opensearch_auth,
+                                            filter_response=False)
+
+        if self._trace is None:
+            return request(self._s.opensearch_timeout_seconds)
+        return self._trace.call(search_stage(index_pattern), "data_query", "/_search",
+                                {"index": index_pattern, "body": body}, request,
+                                self._s.opensearch_timeout_seconds)
 
     def get_mapping(self, index_pattern: str) -> dict | None:
-        return opensearch_client.get_field_mapping(self._s.opensearch_url, index_pattern,
-                                                   timeout=self._s.opensearch_timeout_seconds,
-                                                   auth=self._s.opensearch_auth)
+        def request(timeout):
+            options = {"raise_on_timeout": True} if self._trace is not None else {}
+            return opensearch_client.get_field_mapping(self._s.opensearch_url, index_pattern,
+                                                       timeout=timeout, auth=self._s.opensearch_auth, **options)
+
+        if self._trace is None:
+            return request(self._s.opensearch_timeout_seconds)
+        return self._trace.call(search_stage(index_pattern), "mapping_discovery", "/_mapping",
+                                {"index": index_pattern}, request, self._s.opensearch_timeout_seconds)
 
 
 @dataclass(frozen=True)
@@ -212,16 +243,28 @@ def check_body(body: Any, entry: PatternEntry, *, fields: Any | None = None,
 
 
 def _validate_response(raw: Any) -> str | None:
-    """Structural validation of a search response. A valid EMPTY response is `hits.hits == []`, or
-    (because the client's `filter_path` can drop an empty array) a missing `hits.hits` accompanied by
-    `hits.total.value == 0`. Anything else that lacks the structure is malformed, not empty."""
+    """Validate the complete search response before consuming any nested metadata."""
     if not isinstance(raw, dict):
         return "the search response is not an object"
     shards = raw.get("_shards")
     if not isinstance(shards, dict):
         return "the search response has no `_shards` object"
-    if "timed_out" in raw and not isinstance(raw["timed_out"], bool):
-        return "`timed_out` must be a boolean"
+    for key in ("total", "successful", "failed", "skipped"):
+        if key == "skipped" and key not in shards:
+            continue
+        if type(shards.get(key)) is not int or not 0 <= shards[key]:
+            return f"`_shards.{key}` must be a non-negative integer"
+    if (shards["successful"] + shards["failed"] > shards["total"]
+            or shards.get("skipped", 0) > shards["successful"]):
+        return "`_shards` counters are inconsistent"
+    if "failures" in shards and (not isinstance(shards["failures"], list)
+                                 or not all(isinstance(item, dict) for item in shards["failures"])):
+        return "`_shards.failures` must be an array of objects"
+    for key in ("timed_out", "terminated_early"):
+        if key in raw and not isinstance(raw[key], bool):
+            return f"`{key}` must be a boolean"
+    if "took" in raw and (type(raw["took"]) is not int or raw["took"] < 0):
+        return "`took` must be a non-negative integer"
     hits_obj = raw.get("hits")
     if not isinstance(hits_obj, dict):
         return "the search response has no `hits` object"
@@ -233,11 +276,7 @@ def _validate_response(raw: Any) -> str | None:
         return "`hits.total` is not a valid count"
     if isinstance(total, dict) and total.get("relation") not in (None, "eq", "gte"):
         return "`hits.total.relation` is not recognised"
-    if "hits" not in hits_obj:
-        if total_value == 0 and (not isinstance(total, dict) or total.get("relation") in (None, "eq")):
-            return None  # an exact zero total with the empty array trimmed away: a valid empty response
-        return "the search response has no `hits.hits` array and does not report an exact zero total"
-    rows = hits_obj["hits"]
+    rows = hits_obj.get("hits")
     if not isinstance(rows, list):
         return "`hits.hits` must be an array"
     for h in rows:
@@ -294,23 +333,25 @@ def run_search(port: SearchPort, entry: PatternEntry, query: GeneratedQuery, *,
     try:
         outcome = port.search(entry.index_pattern, query.body)
     except Exception as exc:  # noqa: BLE001 -- an adapter failure is a source failure, not a crash
-        msg = safe_diagnostic(f"search call failed: {exc}", policy)
+        msg = source_diagnostic(f"search call failed: {exc}", policy)
         return SearchExecution(query=executed_query, status="endpoint_error", error=msg,
                                block=block("endpoint_error", msg))
     if outcome.status not in OK_STATUSES:
-        msg = safe_diagnostic(outcome.error, policy)
+        msg = source_diagnostic(outcome.error, policy)
         return SearchExecution(query=executed_query, status=outcome.status, error=msg,
                                block=block(outcome.status, msg))
 
     raw = outcome.raw_body if isinstance(outcome.raw_body, dict) else {}
-    meta = response_metadata(raw, policy)
-    if all_shards_failed(raw):
-        msg = "Every shard failed; no results are available."
-        return SearchExecution(query=executed_query, status="endpoint_error", error=msg,
-                               block=block("endpoint_error", msg, meta))
     bad = _validate_response(raw)
     if bad:
         msg = f"The search response was malformed: {bad}"
+        return SearchExecution(query=executed_query, status="endpoint_error", error=msg,
+                               block=block("endpoint_error", msg))
+    meta = response_metadata(raw, policy)
+    for failure in meta.get("shard_failures", []):
+        failure["detail"] = source_diagnostic(failure["detail"], policy)
+    if all_shards_failed(raw):
+        msg = "Every shard failed; no results are available."
         return SearchExecution(query=executed_query, status="endpoint_error", error=msg,
                                block=block("endpoint_error", msg, meta))
     raw_hits = raw["hits"].get("hits") or []
@@ -330,6 +371,11 @@ def run_search(port: SearchPort, entry: PatternEntry, query: GeneratedQuery, *,
         truncated = total > len(hits)
     meta["count"] = {"value": total, "relation": relation, "exact": relation == "eq"}
     meta["rows"] = {"returned": len(hits), "matched": total, "truncated": truncated}
+    if (
+        raw["_shards"]["successful"] + raw["_shards"]["failed"] != raw["_shards"]["total"]
+    ):
+        meta["partial"] = True
+        meta["partial_reasons"].append("unaccounted_shards")
     status = PARTIAL if meta["partial"] else (SUCCESS if hits else EMPTY)
     if status == PARTIAL:
         msg = "The search was incomplete: " + ", ".join(meta["partial_reasons"]) + "."

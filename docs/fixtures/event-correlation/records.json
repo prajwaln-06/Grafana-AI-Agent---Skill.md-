@@ -1,0 +1,61 @@
+{
+  "documents": [
+    ["slingshot_portstate", "linkdown-demo", {
+      "Switch": "x1000c1r3b0",
+      "Port": "x1000c1r3j100p0",
+      "PortType": "edge",
+      "Neighbor": "x1000c1s0b0n1h0",
+      "PortState": "LinkDown",
+      "EventTimestamp": "2026-07-21T18:15:00Z",
+      "TimeStamp": "2026-07-21T18:15:00Z",
+      "@timestamp": "2026-07-21T18:15:10Z"
+    }],
+    ["slingshot_portstate", "linkdown-no-elevation", {
+      "Switch": "x1000c1r3b0",
+      "Port": "x1000c1r3j101p0",
+      "PortType": "edge",
+      "Neighbor": "x1000c1s0b0n1h0",
+      "PortState": "LinkDown",
+      "EventTimestamp": "2026-07-21T18:15:00Z"
+    }],
+    ["slurm_jobs-2026.07.21", "job-demo", {
+      "server_name": "training-wlm",
+      "job_id": "38646",
+      "job_name": "network_test",
+      "nodes_assigned": ["nid033", "nid034"],
+      "geoname": "x1000c1s0b0n1",
+      "geolocation": "x1000c1s0b0n1",
+      "start_time": "2026-07-21T18:11:36Z",
+      "end_time": "2026-07-21T18:21:44Z",
+      "job_state": "COMPLETED",
+      "exit_code": "0:0"
+    }],
+    ["slurm_jobs-2026.07.21", "job-exact-end", {
+      "server_name": "training-wlm",
+      "job_id": "38645",
+      "geoname": "x1000c1s0b0n1",
+      "start_time": "2026-07-21T18:11:36Z",
+      "end_time": "2026-07-21T18:15:00Z",
+      "job_state": "COMPLETED",
+      "exit_code": "0:0"
+    }]
+  ],
+  "samples": [
+    {
+      "metric": "congestion_rxcongestion_cassini_blockedpercentage",
+      "location": "x1000c1r3j100p0",
+      "switch": "x1000c1r3",
+      "port": "j100p0",
+      "timestamp": "2026-07-21T18:14:00Z",
+      "value": 100
+    },
+    {
+      "metric": "congestion_rxcongestion_cassini_blockedpercentage",
+      "location": "x1000c1r3j101p0",
+      "switch": "x1000c1r3",
+      "port": "j101p0",
+      "timestamp": "2026-07-21T18:14:00Z",
+      "value": 75
+    }
+  ]
+}

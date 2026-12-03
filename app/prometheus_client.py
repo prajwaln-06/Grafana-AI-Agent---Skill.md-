@@ -45,6 +45,7 @@ class ExecutionOutcome:
                                    # rejection -- surfaced so the caller can
                                    # note it in the response rather than
                                    # silently changing resolution.
+    warnings: tuple[str, ...] = ()
 
 
 def query_instant(base_url: str, promql: str, time: datetime,
@@ -111,12 +112,23 @@ def _get(base_url: str, path: str, params: dict, timeout: float) -> ExecutionOut
             error=f"{url} returned non-JSON response (HTTP {resp.status_code}).",
         )
 
+    if not isinstance(body, dict):
+        return ExecutionOutcome(status="endpoint_error", error="Prometheus returned a non-object response.")
     if resp.status_code != 200 or body.get("status") != "success":
         error_msg = body.get("error") or f"HTTP {resp.status_code}"
         return ExecutionOutcome(status="endpoint_error", error=error_msg)
 
     data = body.get("data", {})
+    notes = []
+    for key in ("warnings", "infos"):
+        messages = body.get(key, [])
+        if not isinstance(messages, list) or not all(isinstance(note, str) for note in messages):
+            notes.append(f"Invalid Prometheus {key} metadata.")
+        else:
+            notes.extend(messages)
+    if not isinstance(data, dict):
+        return ExecutionOutcome(status="endpoint_error", error="Prometheus returned non-object query data.")
     result = data.get("result", [])
     if not result:
-        return ExecutionOutcome(status="empty_result", raw_data=data)
-    return ExecutionOutcome(status="success", raw_data=data)
+        return ExecutionOutcome(status="empty_result", raw_data=data, warnings=tuple(notes))
+    return ExecutionOutcome(status="success", raw_data=data, warnings=tuple(notes))

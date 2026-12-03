@@ -1,7 +1,6 @@
 """Batch 2: registry, physical fields, the event query skill, execution and event selection."""
 import copy
 import json
-from types import SimpleNamespace
 
 import pytest
 
@@ -255,7 +254,8 @@ def test_empty_matching_hits_with_total_zero_stays_empty_result():
 def test_client_port_uses_the_existing_opensearch_client(monkeypatch, settings):
     calls = {}
 
-    def fake_search(base_url, index_pattern, body, timeout, auth):
+    def fake_search(base_url, index_pattern, body, timeout, auth, *, filter_response):
+        assert filter_response is False
         calls["search"] = (base_url, index_pattern, body, timeout, auth)
         return opensearch_client.ExecutionOutcome(status="empty_result", raw_body={
             "_shards": {"total": 1, "successful": 1, "failed": 0}, "hits": {"total": {"value": 0}, "hits": []}})
@@ -423,8 +423,8 @@ def test_malformed_responses_are_endpoint_errors_not_empty_results(raw):
 
 @pytest.mark.parametrize("raw", [
     {"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}},
-    {"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "eq"}}},   # filter_path trimmed the empty array
-    {"_shards": OK_SHARDS, "hits": {"total": 0}},
+    {"_shards": OK_SHARDS, "hits": {"total": {"value": 0}, "hits": []}},
+    {"_shards": OK_SHARDS, "hits": {"total": 0, "hits": []}},
 ])
 def test_valid_empty_responses_stay_empty_results(raw):
     r = run_raw(raw)
@@ -594,9 +594,9 @@ def test_scalar_total_larger_than_rows_is_truncated():
 
 
 def test_trimmed_array_is_valid_only_with_an_exact_zero_total():
-    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "eq"}}}) is None
-    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": {"value": 0}}}) is None
-    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": 0}}) is None
+    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "eq"}}}) is not None
+    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": {"value": 0}}}) is not None
+    assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": 0}}) is not None
     assert _validate_response({"_shards": OK_SHARDS, "hits": {}}) is not None
     assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": {"value": 0, "relation": "gte"}}}) is not None
     assert _validate_response({"_shards": OK_SHARDS, "hits": {"total": 2}}) is not None

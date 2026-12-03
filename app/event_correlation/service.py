@@ -1,39 +1,17 @@
-"""Agent-facing entry for the Slingshot LinkDown correlation workflow: deterministic routing,
-question parsing, production wiring and the response envelope.
-
-Routing is a plain keyword/regex decision in Python (no LLM). A question is routed here only if
-
-  * `settings.event_correlation_enabled` is true, AND
-  * the question explicitly names BOTH Slingshot and a LinkDown event (`slingshot` and `linkdown` /
-    `link down` / `link-down`, case-insensitive, whole words).
-
-Anything else returns `None` from `parse_question` and the agent continues down its normal path
-unchanged. The workflow does NOT go through the generic pipeline, validator or `executor.execute_contract`
-(decision D2): its queries are built in Python from closed templates and checked by `search.check_body`;
-the generic guard cannot express the job-overlap range, and the stages are dependent, so a failure must
-withhold findings rather than be isolated per entry. The existing OpenSearch and Prometheus HTTP clients
-are reused through `ClientSearchPort` and `PrometheusClientPort`; no client is duplicated.
-
-Which event? The workflow handles ONE event per request. The question must give the time to look at, as
-ISO-8601 UTC timestamps ending in `Z`:
-  * one timestamp  -> exactly that `EventTimestamp` (a window of zero width),
-  * two timestamps -> the inclusive window from the first to the second,
-  * none, or more than two, or an unparseable/inverted one -> nothing is queried and the response asks
-    for the time (`needs_input`). A time is never guessed and the latest event is never picked silently.
-`Port` and `Neighbor` narrow the search only when written as `port <id>` / `neighbor <id>`.
-"""
+"""Route and run dedicated Slingshot LinkDown investigations."""
 from __future__ import annotations
 
-import logging
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.config import Settings
 from app.event_correlation.correlate import correlate
 from app.event_correlation.dataset import DatasetContext
 from app.event_correlation.errors import EventCorrelationError
 from app.event_correlation.event_query import EventRequest
+from app.event_correlation.execution import DeadlineExceeded, ExecutionTrace, TracedMetricAdapter, TracedSearchAdapter
 from app.event_correlation.formatter import format_result, result_to_dict
 from app.event_correlation.metric_query import MetricPort, PrometheusClientPort
 from app.event_correlation.models import CorrelationResult, CorrelationStatus
@@ -41,8 +19,6 @@ from app.event_correlation.search import ClientSearchPort, SearchPort
 from app.event_correlation.timeutil import parse_utc
 from app.event_correlation.topology import TopologyFixture
 from app.opensearch_catalog.redaction import RedactionPolicy, safe_diagnostic
-
-logger = logging.getLogger(__name__)
 
 MODE = "event_correlation"
 
@@ -63,14 +39,35 @@ _TIMESTAMP_LIKE = re.compile(
 # A bare 10-13 digit number is read as an epoch timestamp (unsupported) UNLESS it is explicitly labelled as a job
 # identifier ("job 1721585700", "job_id: 1721585700", "job-id=1721585700"): Slurm job ids can be that long.
 _JOB_LABEL_BEFORE = re.compile(r"\bjob(?:[\s_-]*id)?[\s:=#]*$", re.IGNORECASE)
-# A labelled identifier must contain a digit, so "port state" never yields the "port" 'state'.
-_PORT = re.compile(r"\bport[\s:=]+(?=[A-Za-z0-9_.:-]*\d)([A-Za-z0-9][A-Za-z0-9_.:-]*)", re.IGNORECASE)
-_NEIGHBOR = re.compile(r"\bneighbou?r[\s:=]+(?=[A-Za-z0-9_.:-]*\d)([A-Za-z0-9][A-Za-z0-9_.:-]*)", re.IGNORECASE)
+_INVESTIGATION = re.compile(
+    r"\b(?:correlat\w*|investigat\w*|root cause|congestion|affected|impact\w*|jobs? (?:were|ran|running))\b",
+    re.IGNORECASE,
+)
+_LOG_REQUEST = re.compile(
+    r"^\s*(?:please\s+)?(?:list|show|count|fetch|find|get)\b[^?.]*\b(?:logs|records|entries)\b",
+    re.IGNORECASE,
+)
+_SHORTHAND = re.compile(
+    r"^\s*slingshot\s+link[\s_-]?down\s+(?:(?:on|for)\s+(?:the\s+)?)?(?:port|switch|neighbor)\b",
+    re.IGNORECASE,
+)
+_SELECTOR = re.compile(r"\b(port(?:s)?|switch(?:es)?|neighbou?rs?)\b", re.IGNORECASE)
+_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
+_VALUE_PREFIX = re.compile(r"\s*(?:[:=]\s*|\bis\s+)?", re.IGNORECASE)
+_CONTEXT = re.compile(r"\b(?:on|for|at|from|with|using|to|of)\s+(?:the\s+)?$", re.IGNORECASE)
+_CONNECTOR = re.compile(r"\s*(?:,|/|&|\||\band\b|\bor\b|\bvs\.?\b|\bnot\b|\bexcept\b)\s*", re.IGNORECASE)
+_NON_IDENTIFIERS = {"a", "an", "and", "at", "before", "between", "congestion", "connected", "during",
+                   "event", "for", "has", "in", "is", "link", "linkdown", "logs", "metric", "metrics",
+                   "neighbor", "neighbour", "of", "on", "or", "port", "state", "status", "switch",
+                   "telemetry", "that", "the", "was", "which", "with", "showing", "health", "problems",
+                   "utilization", "details", "failure", "errors", "uptime", "number", "type", "names",
+                   "slurm", "jobs", "check", "show", "find", "compare", "there", "whether", "any"}
+SELECTOR_HELP = "Name one identifier per selector (port, switch, or neighbor). Quote identifiers if needed."
 
 TIME_HELP = ("Give the time of the LinkDown event as an ISO-8601 UTC timestamp ending in Z, for example "
              "'2026-07-21T18:15:00Z' (that exact EventTimestamp), or two timestamps for an inclusive window, "
              "for example 'between 2026-07-21T18:00:00Z and 2026-07-21T19:00:00Z'. You can add 'port <Port>' "
-             "or 'neighbor <Neighbor>' to narrow the search.")
+             "'switch <Switch>', or 'neighbor <Neighbor>' to narrow the search.")
 
 
 @dataclass(frozen=True)
@@ -80,6 +77,7 @@ class Intent:
     window_end: str | None = None
     port: str | None = None
     neighbor: str | None = None
+    switch: str | None = None
     problem_code: str | None = None
     problem: str | None = None
 
@@ -88,9 +86,57 @@ def is_enabled(settings: Settings) -> bool:
     return bool(settings.event_correlation_enabled)
 
 
-def _label(rx: re.Pattern, text: str) -> str | None:
-    m = rx.search(text)
-    return m.group(1).rstrip(".,:;-") if m else None
+def _selector_values(question: str) -> tuple[dict[str, str], list[tuple[int, int]], str | None]:
+    selectors: dict[str, str] = {}
+    spans: list[tuple[int, int]] = []
+    consumed = 0
+    for marker in _SELECTOR.finditer(question):
+        if marker.start() < consumed:
+            continue
+        label = marker[1].lower()
+        kind = "port" if label.startswith("port") else "switch" if label.startswith("switch") else "neighbor"
+        prefix = _VALUE_PREFIX.match(question, marker.end())
+        start = prefix.end()
+        lead = question[start:start + 1]
+        bare = _VALUE.match(question, start)
+        context = bool(_CONTEXT.search(question[:marker.start()]))
+        assigned = bool(prefix[0].strip())
+        if not (context or assigned or lead in ("'", '"', "`", "[", "{", "/", "<", "*", "@", "#", "?", "?")
+                or (bare and bare[0].lower() not in _NON_IDENTIFIERS)):
+            continue
+        if re.search(r"\b(?:not|except|other than)\s+(?:the\s+)?$", question[:marker.start()], re.IGNORECASE):
+            return {}, [], f"The negative {kind} selector could not be applied safely."
+        if lead in ("'", '"'):
+            end = question.find(lead, start + 1)
+            if end < 0 or not _VALUE.fullmatch(question[start + 1:end]):
+                return {}, [], f"The quoted {kind} selector is malformed."
+            value = question[start + 1:end]
+            finish = end + 1
+        elif bare and bare[0].lower() not in _NON_IDENTIFIERS:
+            value = bare[0].rstrip(".:")
+            finish = bare.end()
+        else:
+            if context and not assigned and bare and bare[0].lower() in {"congestion", "telemetry", "metrics"}:
+                continue
+            return {}, [], f"The explicit {kind} selector could not be interpreted."
+        tail = question[finish:]
+        if tail and not (tail[0].isspace() or tail[0] in ".,;?!)/"):
+            return {}, [], f"The explicit {kind} selector contains unsupported syntax."
+        connector = _CONNECTOR.match(tail)
+        if connector:
+            following = tail[connector.end():]
+            candidate = _VALUE.match(following)
+            if following.startswith(("'", '"')) or (
+                candidate and not _SELECTOR.fullmatch(candidate[0])
+                and candidate[0].lower() not in _NON_IDENTIFIERS
+            ):
+                return {}, [], f"Multiple {kind} candidates were supplied."
+        if kind in selectors and selectors[kind] != value:
+            return {}, [], f"Conflicting {kind} selectors were supplied."
+        selectors[kind] = value
+        spans.append((start, finish))
+        consumed = finish
+    return selectors, spans, None
 
 
 def _is_labelled_job_id(text: str, match: re.Match) -> bool:
@@ -101,18 +147,33 @@ def _is_labelled_job_id(text: str, match: re.Match) -> bool:
 
 
 def parse_question(question: str) -> Intent | None:
-    """None if the question is not an explicit Slingshot LinkDown question (the agent then does what it always
-    did). Otherwise the parsed intent, possibly carrying a `problem` that says what is missing. Pure."""
-    if not isinstance(question, str) or not (_SLINGSHOT.search(question) and _LINKDOWN.search(question)):
+    """Parse a correlation intent and fail closed on explicit unsupported selectors."""
+    if not isinstance(question, str) or not (
+        _SLINGSHOT.search(question) and _LINKDOWN.search(question)
+        and (_INVESTIGATION.search(question) or _SHORTHAND.search(question))
+    ):
         return None
-    port, neighbor = _label(_PORT, question), _label(_NEIGHBOR, question)
-    stamps = _ISO_UTC.findall(question)
-    supported = {m.span() for m in _ISO_UTC.finditer(question)}
+    log_request = _LOG_REQUEST.search(question)
+    if log_request and not re.search(r"\b(?:and|then)\s+(?:correlat\w*|investigat\w*|check|identify|find|compare)\b",
+                                     question[log_request.end():], re.IGNORECASE):
+        return None
+    selectors, selector_spans, selector_problem = _selector_values(question)
+    if not _INVESTIGATION.search(question) and not (selectors or selector_problem):
+        return None
+    if selector_problem:
+        return Intent(problem_code="ambiguous_selector", problem=f"{selector_problem} {SELECTOR_HELP}")
+    def in_selector(match):
+        return any(a <= match.start() and match.end() <= b for a, b in selector_spans)
+
+    matches = [m for m in _ISO_UTC.finditer(question) if not in_selector(m)]
+    stamps = [m[0] for m in matches]
+    supported = {m.span() for m in matches}
     unsupported = [m.group(0) for m in _TIMESTAMP_LIKE.finditer(question)
-                   if m.span() not in supported and not _is_labelled_job_id(question, m)]
+                   if m.span() not in supported and not _is_labelled_job_id(question, m)
+                   and not in_selector(m)]
 
     def problem(code: str, text: str) -> Intent:
-        return Intent(port=port, neighbor=neighbor, problem_code=code, problem=f"{text} {TIME_HELP}")
+        return Intent(**selectors, problem_code=code, problem=f"{text} {TIME_HELP}")
 
     if unsupported:
         shown = ", ".join(repr(t[:40]) for t in unsupported[:3])
@@ -128,7 +189,7 @@ def parse_question(question: str) -> Intent | None:
         return problem("invalid_timestamp", f"A timestamp could not be read ({exc}).")
     if len(parsed) == 2 and parsed[1] < parsed[0]:
         return problem("window_inverted", "The second timestamp is before the first.")
-    return Intent(window_start=stamps[0], window_end=stamps[-1], port=port, neighbor=neighbor)
+    return Intent(window_start=stamps[0], window_end=stamps[-1], **selectors)
 
 
 # ---- response envelope ---------------------------------------------------------------------
@@ -189,26 +250,91 @@ def load_topology(settings: Settings) -> TopologyFixture | str:
                                RedactionPolicy()) or "The topology mapping could not be loaded."
 
 
+def _scope(settings: Settings) -> dict:
+    target = settings.event_correlation_cluster.strip()
+    sources = {}
+    for source, cluster in (("opensearch", settings.event_correlation_opensearch_cluster),
+                            ("prometheus", settings.event_correlation_prometheus_cluster)):
+        declared = cluster.strip()
+        sources[source] = {"status": "missing" if not declared else
+                           "established" if declared == target else "mismatched",
+                           "cluster": declared or None, "basis": "operator_assertion" if declared else None,
+                           "backend_observed": False}
+    return {"requested_cluster": target, "sources": sources}
+
+
+def _valid_endpoint(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+        return parts.scheme in ("http", "https") and bool(parts.hostname) and (port is None or port > 0)
+    except ValueError:
+        return False
+
+
+def timeout_response(trace: ExecutionTrace) -> dict:
+    stage, requests, stages = trace.timeout_details()
+    message = (f"The correlation deadline expired during {stage}. "
+               "An in-flight request may still be running. Later correlation stages will not start.")
+    return {"mode": MODE, "status": "stage_failed", "reason": "timeout", "text": message,
+            "execution": {"execution_status": "timeout", "error": message, "requests": requests,
+                          "queries": [{"stage": call["stage"], "executed": call["executed"],
+                                       "parameters": call["parameters"]}
+                                      for call in requests if call["kind"] == "data_query"],
+                          "stages": stages},
+            "event_correlation": {"status": "stage_failed", "findings_presented": False, "stages": stages,
+                                  "failure": {"code": "timeout", "stage": stage, "message": message}}}
+
+
 def run(question: str, intent: Intent, settings: Settings, *, search_port: SearchPort | None = None,
-        metric_port: MetricPort | None = None, topology: TopologyFixture | None = None) -> dict:
-    """Run the workflow for a parsed intent and return the response payload. Blocking (HTTP): call it off the
-    event loop. The ports and topology are injectable for tests; production uses the existing clients."""
+        metric_port: MetricPort | None = None, topology: TopologyFixture | None = None,
+        trace: ExecutionTrace | None = None) -> dict:
+    """Validate the deployment and run one correlation within a shared deadline."""
     if intent.problem_code:
-        return not_run_response("needs_input", intent.problem or TIME_HELP, intent.problem_code)
+        status = "needs_clarification" if intent.problem_code == "ambiguous_selector" else "needs_input"
+        return not_run_response(status, intent.problem or TIME_HELP, intent.problem_code)
+    trace = trace or ExecutionTrace(settings.pipeline_timeout_seconds)
+    scope = _scope(settings)
+    sources = scope["sources"]
+    if not scope["requested_cluster"] or any(source["status"] != "established" for source in sources.values()):
+        summary = ", ".join(f"{name}: {source['status']}" for name, source in sources.items())
+        message = (f"Dataset scope is unavailable for the requested cluster ({summary}). "
+                   "Configure each source cluster independently. No source was queried.")
+        return {**not_run_response("not_configured", message, "dataset_scope_unresolved"), "dataset_scope": scope}
+
+    invalid_endpoints = [source for source, url in (("OpenSearch", settings.opensearch_url),
+                                                     ("Prometheus", settings.prometheus_url))
+                         if not _valid_endpoint(url)]
+    if invalid_endpoints:
+        message = f"Configure a valid HTTP or HTTPS endpoint for {', '.join(invalid_endpoints)}."
+        return {**not_run_response("not_configured", message, "invalid_source_endpoint"), "dataset_scope": scope}
     if topology is None:
         loaded = load_topology(settings)
         if isinstance(loaded, str):
-            return not_run_response("not_configured", loaded, "topology_not_configured")
+            return {**not_run_response("not_configured", loaded, "topology_not_configured"), "dataset_scope": scope}
         topology = loaded
-    dataset = DatasetContext(settings.event_correlation_cluster)
-    search_port = search_port or ClientSearchPort(settings)
-    metric_port = metric_port or PrometheusClientPort(settings)
+    dataset = DatasetContext(scope["requested_cluster"])
+    search = TracedSearchAdapter(search_port, trace) if search_port is not None else ClientSearchPort(settings, trace)
+    metric = TracedMetricAdapter(metric_port, trace) if metric_port is not None else PrometheusClientPort(settings, trace)
     try:
         request = EventRequest.create(dataset, intent.window_start, intent.window_end,
-                                      port=intent.port, neighbor=intent.neighbor)
+                                      port=intent.port, neighbor=intent.neighbor, switch=intent.switch)
     except EventCorrelationError as exc:
         return not_run_response("needs_input", f"The request could not be understood: {exc} {TIME_HELP}", exc.code)
-    result = correlate(search_port, metric_port, topology, request,
-                       metric_step_seconds=settings.event_correlation_metric_step_seconds,
-                       scrape_interval_seconds=settings.event_correlation_scrape_interval_seconds)
-    return build_response(result, search_port.redaction_policy)
+    try:
+        result = correlate(search, metric, topology, request, trace=trace)
+        stage = next((s.stage for s in reversed(result.stages) if s.outcome != "not_run"), "configuration")
+        trace.check(stage)
+    except DeadlineExceeded:
+        return {**timeout_response(trace), "dataset_scope": scope}
+    payload = build_response(result, search.redaction_policy)
+    payload["dataset_scope"] = scope
+    payload["execution"]["requests"] = trace.snapshot()
+    if payload["execution"]["requests"]:
+        payload["text"] += "\nSource requests\n"
+    for call in payload["execution"]["requests"]:
+        retry = ' (retry)' if call['retry'] else ''
+        payload['text'] += f"  {call['stage']} {call['kind']}{retry}: {call['status']}\n"
+    if trace.remaining() <= 0:
+        return {**timeout_response(trace), "dataset_scope": scope}
+    return payload

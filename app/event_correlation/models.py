@@ -10,7 +10,7 @@ Nothing here queries a data source or evaluates a correlation rule.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from typing import Any, Mapping
@@ -402,19 +402,11 @@ class JobEvidence:
 
 @dataclass(frozen=True)
 class MetricEvidence:
-    """An elevated metric observation, with the basis of its timestamp made explicit.
-
-    basis "sample_time":     `sample.timestamp` IS the source sample's own timestamp (recovered with a
-                             `timestamp()` companion query); `evaluation_times` are the query evaluation
-                             instants at which Prometheus returned that sample (lookback can repeat it).
-    basis "evaluation_time": the source sample time could NOT be recovered. `sample.timestamp` is the first
-                             evaluation instant of a run of consecutive identical values and is NOT a claim
-                             about when a raw sample occurred; `evaluation_times` lists the whole run."""
+    """An elevated observation with its stored source sample timestamp."""
     sample: MetricSample
     comparison: TimeComparison
     elevated: bool
     basis: str = "sample_time"
-    evaluation_times: tuple[datetime, ...] = ()
 
 
 class CorrelationStatus(str, Enum):
@@ -472,5 +464,5 @@ class CorrelationResult:
     executions: tuple[dict, ...] = ()           # per-stage execution blocks (status, endpoint, interval, metadata)
     assessment_code: str | None = None
     assessment: str | None = None
-    metric_basis: str | None = None             # "sample_time" | "evaluation_time" (None if the metric stage did not run)
+    metric_basis: str | None = None             # "sample_time" when the metric stage succeeded
     metric_sampling: Any = None                 # dict: step, scrape-interval/coverage status, recovery, observed spacing

@@ -8,7 +8,6 @@ from app.event_correlation import DatasetContext, DatasetScopeError, SlingshotEv
 from app.event_correlation.job_query import build_job_query, deduplicate_jobs, evaluate_jobs, fetch_jobs
 from app.event_correlation.rules import half_open_comparison
 from app.event_correlation.registry import JOBS_PATTERN_ID, get_event_registry, require_pattern
-from app.event_correlation.timeutil import parse_utc
 from tests.event_correlation_fixtures import (
     LocalSearchAdapter,
     DS, EVENT, JOB, JOBS_INDEX, adapter, job, jobs_mapping, mapping_obj, resolution,
@@ -293,7 +292,7 @@ def test_job_mapping_fetch_exception_is_a_typed_failure_and_no_search_is_sent():
             raise TimeoutError("mapping timed out for carol@example.com")
     a = Raising([job()])
     r = fetch_jobs(a, DS, EV, resolution())
-    assert not r.ok and r.failure.stage == "job_query" and r.failure.code == "mapping_unavailable"
+    assert not r.ok and r.failure.stage == "job_query" and r.failure.code == "timeout"
     assert a.searches == [] and r.execution is None and r.jobs == ()
     assert "carol@example.com" not in r.failure.message
 
@@ -311,10 +310,13 @@ def test_malformed_job_responses_fail_the_stage_instead_of_meaning_no_jobs(raw):
     assert not r.ok and r.failure.code == "endpoint_error" and "malformed" in r.failure.message and r.jobs == ()
 
 
-def test_valid_empty_job_response_with_trimmed_array_is_a_successful_zero_job_result():
+def test_zero_job_response_requires_a_valid_explicit_hit_array():
     a = adapter([job()])
     a.raw_override = {"_shards": {"total": 1, "successful": 1, "failed": 0},
                       "hits": {"total": {"value": 0, "relation": "eq"}}}
+    r = fetch_jobs(a, DS, EV, resolution())
+    assert not r.ok and r.jobs == () and r.execution.status == "endpoint_error"
+    a.raw_override["hits"]["hits"] = []
     r = fetch_jobs(a, DS, EV, resolution())
     assert r.ok and r.jobs == () and r.execution.status == "empty_result"
 

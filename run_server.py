@@ -288,6 +288,9 @@ async def query(body: QueryRequest, request: Request) -> QueryResponse:
             raise HTTPException(status_code=502, detail=error_msg)
 
     result = response_data.get("result")
+    if (isinstance(result, dict) and result.get("mode") == "event_correlation"
+            and result.get("reason") == "timeout"):
+        return JSONResponse(status_code=504, content={"detail": result["text"], "result": result, "session_id": None})
     resp_session_id = response_data.get("session_id")
     if resp_session_id:
         return QueryResponse(result=result, session_id=session_id)
