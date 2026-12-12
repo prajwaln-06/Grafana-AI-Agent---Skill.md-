@@ -333,3 +333,25 @@ def test_pipeline_timeout_is_actually_wired_to_settings():
         with _client() as client:
             r = client.post("/api/v1/query", json={"question": "anything"})
     assert r.status_code == 504
+
+
+def test_x_request_id_generated_and_echoed_on_both_servers():
+    from app.api.main import app as main_app
+
+    with _client() as legacy_client:
+        r_gen = legacy_client.get("/readyz")
+        assert r_gen.status_code == 200
+        assert r_gen.headers.get("X-Request-ID", "").startswith("req-")
+
+        r_echo = legacy_client.get("/readyz", headers={"X-Request-ID": "trace-legacy-01"})
+        assert r_echo.status_code == 200
+        assert r_echo.headers.get("X-Request-ID") == "trace-legacy-01"
+
+    with TestClient(main_app) as main_client:
+        r_gen = main_client.get("/readyz")
+        assert r_gen.status_code == 200
+        assert r_gen.headers.get("X-Request-ID", "").startswith("req-")
+
+        r_echo = main_client.get("/readyz", headers={"X-Request-ID": "trace-main-01"})
+        assert r_echo.status_code == 200
+        assert r_echo.headers.get("X-Request-ID") == "trace-main-01"

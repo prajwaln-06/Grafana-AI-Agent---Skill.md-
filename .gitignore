@@ -80,6 +80,7 @@ cli/__pycache__/
 # --- Local tooling state ---------------------------------------------------
 # Editor / agent session state, never part of the project.
 .claude/
+.gemini/
 
 # --- Node / frontend --------------------------------------------------------
 node_modules/
