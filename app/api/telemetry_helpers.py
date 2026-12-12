@@ -33,7 +33,6 @@ def count_api_active_sessions() -> int:
     adk_mod = sys.modules.get("app.adk_agent")
     if adk_mod is not None:
         svc = getattr(adk_mod, "_session_service", None)
-        adk_sessions = getattr(svc, "sessions", getattr(svc, "_sessions", None))
-        total += telemetry.count_nested_sessions(adk_sessions)
+        total += telemetry.count_service_sessions(svc)
 
     return total

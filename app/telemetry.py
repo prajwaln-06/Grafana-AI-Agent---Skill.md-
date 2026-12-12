@@ -45,7 +45,6 @@ try:
         Counter,
         Gauge,
         Histogram,
-        generate_latest,
     )
     from prometheus_client import CONTENT_TYPE_LATEST as _PROM_CONTENT_TYPE
     from prometheus_client import REGISTRY as _PROM_REGISTRY
@@ -151,6 +150,9 @@ if PROMETHEUS_AVAILABLE:
 
     for _a in ("proposed", "confirmed", "discarded", "failed"):
         adk_alert_proposals_total.labels(action=_a)
+
+    for _code in ("429", "500", "502", "503", "504"):
+        adk_llm_api_errors_total.labels(status_code=_code)
 
     adk_build_info = Gauge(
         "adk_build_info",
@@ -274,7 +276,11 @@ def record_empty_result() -> None:
 
 def record_llm_api_error(status_code: str | int) -> None:
     """Records an upstream LLM API error, e.g. 429 quota exhaustion."""
-    if status_code is not None and not hasattr(status_code, "_mock_return_value"):
+    if (
+        isinstance(status_code, (int, str))
+        and not isinstance(status_code, bool)
+        and not hasattr(status_code, "_mock_return_value")
+    ):
         if PROMETHEUS_AVAILABLE and adk_llm_api_errors_total is not None:
             adk_llm_api_errors_total.labels(status_code=str(status_code)).inc()
         logger.warning("[telemetry] %sllm_api_error status_code=%s", _req_prefix(), status_code)
@@ -312,6 +318,16 @@ def count_nested_sessions(sessions_obj: Any) -> int:
         else:
             total += 1
     return total
+
+
+def count_service_sessions(svc: Any) -> int:
+    """Count retained sessions on an ADK session service across ``sessions`` or ``_sessions``."""
+    if svc is None:
+        return 0
+    sessions = getattr(svc, "sessions", None)
+    if not isinstance(sessions, dict):
+        sessions = getattr(svc, "_sessions", None)
+    return count_nested_sessions(sessions)
 
 
 @contextlib.contextmanager

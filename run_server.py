@@ -166,9 +166,7 @@ _ACTIVE_SESSIONS: set[str] = set()
 def _count_adk_sessions() -> int:
     try:
         svc = getattr(adk_web_server, "session_service", None)
-        sessions_dict = getattr(svc, "_sessions", getattr(svc, "sessions", None))
-        if isinstance(sessions_dict, dict):
-            return max(telemetry.count_nested_sessions(sessions_dict), len(_ACTIVE_SESSIONS))
+        return max(telemetry.count_service_sessions(svc), len(_ACTIVE_SESSIONS))
     except Exception:
         pass
     return len(_ACTIVE_SESSIONS)

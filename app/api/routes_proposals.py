@@ -228,6 +228,8 @@ async def _post_conversation_message_impl(
         "agent_response": turn.get("agent_response", turn["text"]),
         "raw_json": turn.get("raw_json", []),
     }
+    if turn.get("status"):
+        assistant_msg["status"] = turn["status"]
     if turn.get("proposalId"):
         assistant_msg["proposalId"] = turn["proposalId"]
         assistant_msg["proposal"] = turn.get("proposal")

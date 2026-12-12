@@ -1019,7 +1019,7 @@ async def _unified_chat_impl(
             }
 
         return respond(ChatResponse(
-            status="ok",
+            status="error" if adk_out.get("status") == "error" else "ok",
             sessionId=session.session_id,
             intent="dashboard",
             agents=["ADK Agent", "MCP-Grafana"],
@@ -1184,7 +1184,7 @@ async def _unified_chat_impl(
 
     adk_out = run_adk_agent(request=text, conversation_id=session.session_id, principal=principal)
     return respond(ChatResponse(
-        status="ok",
+        status="error" if adk_out.get("status") == "error" else "ok",
         sessionId=session.session_id,
         intent="general",
         agents=["ADK Agent"],
@@ -1287,8 +1287,8 @@ async def confirm_alert_endpoint(
 
     logger.info("Alert creation outcome for '%s': %s (uid=%s)", title, outcome.status, outcome.rule_uid)
 
-    if outcome.status in ("success", "conflict"):
-        telemetry.record_alert_proposal("confirmed" if outcome.status == "success" else "failed")
+    if outcome.status == "success":
+        telemetry.record_alert_proposal("confirmed")
         return {
             "status": "created",
             "rule_uid": outcome.rule_uid or "alert-rule",

@@ -408,6 +408,7 @@ def run_adk_agent(
     proposal_id: Optional[str] = None
     final_text = ""
     tool_outcome: Optional[dict] = None
+    agent_error = False
     turn_started = time.perf_counter()
     first_tool_call_at: Optional[float] = None
     tool_response_at: Optional[float] = None
@@ -432,13 +433,11 @@ def run_adk_agent(
             tool_response_at = outcome["tool_response_at"]
             final_response_at = outcome["final_response_at"]
         except Exception as e:
-            code = getattr(e, "code", getattr(e, "status_code", None))
-            if (
-                isinstance(code, (int, str))
-                and not isinstance(code, bool)
-                and not hasattr(code, "_mock_return_value")
-            ):
-                telemetry.record_llm_api_error(code)
+            agent_error = True
+            code = getattr(e, "code", None)
+            if code is None:
+                code = getattr(e, "status_code", None)
+            telemetry.record_llm_api_error(code)
             logger.error("Error during ADK agent execution: %s", e, exc_info=True)
             final_text = f"Encountered error while running agent: {str(e)}"
 
@@ -476,7 +475,7 @@ def run_adk_agent(
         }
 
     if final_text:
-        return {
+        resp = {
             "kind": "text",
             "text": final_text,
             "agent_response": final_text,
@@ -485,6 +484,9 @@ def run_adk_agent(
             "sessionId": session_id,
             "conversationId": session_id,
         }
+        if agent_error:
+            resp["status"] = "error"
+        return resp
 
     if tool_outcome:
         status = tool_outcome.get("status", "error")
