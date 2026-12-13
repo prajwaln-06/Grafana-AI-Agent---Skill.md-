@@ -152,14 +152,14 @@ def test_apply_rules_never_touches_category_or_status_or_name():
     assert entry.name == "node_cpu_seconds_total"
 
 
-def test_apply_rules_produces_a_valid_catalog_for_the_real_43_metrics():
+def test_apply_rules_produces_a_valid_catalog_for_the_real_metrics():
     from pathlib import Path
     from app.catalog.generator import generate_catalog
 
     real_skills_root = Path(__file__).resolve().parent.parent / "skills"
     catalog = generate_catalog(real_skills_root, generated_at="t")
     result = apply_rules(catalog)
-    assert len(result.metrics) == 43
+    assert len(result.metrics) == 44
     for entry in result.metrics:
         assert entry.priority in {p.value for p in Priority}
 

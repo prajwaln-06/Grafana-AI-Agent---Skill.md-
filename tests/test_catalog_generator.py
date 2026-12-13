@@ -1,7 +1,7 @@
 """
 tests/test_catalog_generator.py
 
-Phase 2 tests: does app/catalog/generator.py correctly derive a 43-metric
+Phase 2 tests: does app/catalog/generator.py correctly derive a
 catalog from the real skills/ package on disk, and does it behave
 correctly (fail loudly, stay deterministic) against small synthetic
 fixtures that exercise edge cases the real skill package doesn't happen
@@ -28,17 +28,17 @@ REAL_SKILLS_ROOT = Path(__file__).resolve().parent.parent / "skills"
 # ---- against the real skill package -----------------------------------
 
 
-def test_generates_all_43_metrics_from_real_skill_package():
+def test_generates_all_44_metrics_from_real_skill_package():
     catalog = generate_catalog(REAL_SKILLS_ROOT, generated_at="2026-08-27T00:00:00Z")
-    assert len(catalog.metrics) == 43
+    assert len(catalog.metrics) == 44
 
 
-def test_generates_16_node_exporter_and_27_dcgm_exporter_metrics():
+def test_generates_metrics_for_all_documented_exporters():
     catalog = generate_catalog(REAL_SKILLS_ROOT, generated_at="2026-08-27T00:00:00Z")
     by_exporter: dict[str, int] = {}
     for entry in catalog.metrics:
         by_exporter[entry.exporter] = by_exporter.get(entry.exporter, 0) + 1
-    assert by_exporter == {"node-exporter": 16, "dcgm-exporter": 27}
+    assert by_exporter == {"node-exporter": 16, "dcgm-exporter": 27, "slingshot": 1}
 
 
 def test_no_duplicate_metric_names():

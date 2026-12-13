@@ -560,6 +560,23 @@
       "status": "approved",
       "reference_path": "references/dcgm-exporter/reliability.md",
       "dimensions": []
+    },
+    {
+      "name": "congestion_rxcongestion_cassini_blockedpercentage",
+      "type": "gauge",
+      "help": "Stored receive-congestion blocked readings for the full port. Simulator metadata reports gauge. Provisional unit: percent on a 0-100 scale, inferred from simulator values 50, 75, 80, and 100. Prometheus reports a blank unit; vendor confirmation is pending.",
+      "unit": null,
+      "keywords": [],
+      "category": "Fabric congestion",
+      "priority": "Review",
+      "exporter": "slingshot",
+      "status": "approved",
+      "reference_path": "references/slingshot/congestion.md",
+      "dimensions": [
+        "location",
+        "switch",
+        "port"
+      ]
     }
   ]
 }

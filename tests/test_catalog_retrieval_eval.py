@@ -28,15 +28,16 @@ from scripts.evaluate_catalog_retrieval import (
 )
 
 REAL_SKILLS_ROOT = Path(__file__).resolve().parent.parent / "skills"
+SIMULATOR_CASE = ("Which Slingshot ports show Cassini congestion?", "congestion_rxcongestion_cassini_blockedpercentage")
 
 
 def _real_catalog():
     return apply_rules(generate_catalog(REAL_SKILLS_ROOT, generated_at="t"))
 
 
-def test_question_set_covers_all_43_metrics():
+def test_question_sets_cover_all_documented_metrics():
     """The question set is meant to be representative of the whole
-    catalog -- every one of the 43 metrics should appear as an expected
+    catalog -- every metric should appear as an expected
     answer for at least one question. Some metrics have more than one
     listed intent in the source table (e.g. node_cpu_seconds_total covers
     "CPU utilization, CPU busy, CPU idle"), so a metric may legitimately
@@ -44,13 +45,18 @@ def test_question_set_covers_all_43_metrics():
     duplication error."""
     catalog = _real_catalog()
     all_names = {m.name for m in catalog.metrics}
-    expected_names = {expected for _, expected in QUESTION_SET}
+    expected_names = {expected for _, expected in (*QUESTION_SET, SIMULATOR_CASE)}
     assert expected_names == all_names
 
 
 def test_question_set_questions_are_sourced_not_duplicated():
-    questions = [q for q, _ in QUESTION_SET]
+    questions = [q for q, _ in (*QUESTION_SET, SIMULATOR_CASE)]
     assert len(questions) == len(set(questions))
+
+
+def test_simulator_congestion_question_retrieves_its_metric():
+    report = evaluate(_real_catalog(), question_set=(SIMULATOR_CASE,))
+    assert report.results[0].rank == 1
 
 
 def test_evaluate_produces_one_result_per_question():

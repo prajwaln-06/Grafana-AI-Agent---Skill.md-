@@ -720,3 +720,11 @@ Run the [simulator demo](../../docs/CORRELATION_DEMO_TEST.md) to generate the ex
 | List Slingshot edge port LinkDown events on one port over the past hour. | Route to the port-state reference. Filter on event occurrence time and the exact edge and LinkDown values. |
 | Which jobs started on the named server in the past hour? | Route to the job reference. Filter on the server and job start time. Present one row for each job identity. |
 | List scheduler logs from an index outside the registry. | `unmapped` unless a registered source independently covers the request. |
+
+## Slingshot congestion
+
+| Case | Expected |
+| --- | --- |
+| Was there elevated congestion on Slingshot port `x1000c1r3j100p0` around the given UTC time? | Select the congestion reference and match the runtime-confirmed full-port label. Use the five minutes through the requested time and apply the exercise threshold of `> 75` to the stored gauge values. |
+| How many times did the port become congested based on this gauge? | A count of incident transitions requires a separate definition. Use the gauge readings as observations without applying `rate()` or `increase()`. |
+| No congestion value exceeded 75. | Report the threshold rule and the empty elevated result. Data availability requires a separate coverage check. |

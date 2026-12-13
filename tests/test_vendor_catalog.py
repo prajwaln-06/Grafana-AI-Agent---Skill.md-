@@ -33,11 +33,14 @@ FIXTURE_DOCX = Path(__file__).resolve().parent / "fixtures" / "prometheus_metric
 # ---- build_markdown_reference_index ------------------------------------
 
 
-def test_markdown_reference_index_covers_all_43_documented_metrics():
+def test_markdown_reference_index_covers_vendor_and_simulator_metrics():
     index = build_markdown_reference_index(REAL_SKILLS_ROOT)
-    assert len(index) == 43
+    simulator = "congestion_rxcongestion_cassini_blockedpercentage"
+    vendor_names = {record.name for record in parse_vendor_docx(FIXTURE_DOCX).records}
+    assert index.keys() == vendor_names | {simulator}
     assert index["node_cpu_seconds_total"] == "references/node-exporter/cpu.md"
     assert index["DCGM_FI_DEV_GPU_UTIL"] == "references/dcgm-exporter/compute.md"
+    assert index[simulator] == "references/slingshot/congestion.md"
 
 
 def test_markdown_reference_index_empty_for_skills_root_with_no_references(tmp_path):
@@ -161,12 +164,13 @@ def committed_catalog():
     return load_catalog(REAL_CATALOG_PATH)
 
 
-def test_candidate_catalog_has_same_43_metric_names_as_committed(
+def test_candidate_catalog_covers_committed_vendor_metrics(
     candidate_catalog, committed_catalog
 ):
     candidate_names = {m.name for m in candidate_catalog.metrics}
     committed_names = {m.name for m in committed_catalog.metrics}
-    assert candidate_names == committed_names
+    assert committed_names == candidate_names | {"congestion_rxcongestion_cassini_blockedpercentage"}
+    assert "congestion_rxcongestion_cassini_blockedpercentage" not in candidate_names
 
 
 def test_candidate_catalog_preserves_type_for_every_metric(candidate_catalog, committed_catalog):

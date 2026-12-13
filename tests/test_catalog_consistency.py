@@ -31,6 +31,7 @@ from app.catalog.schema import CatalogSchemaError
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REAL_SKILLS_ROOT = REPO_ROOT / "skills"
 CATALOG_PATH = REPO_ROOT / "app" / "catalog" / "catalog.json"
+SIMULATOR_METRIC = "congestion_rxcongestion_cassini_blockedpercentage"
 
 
 # ---- schema validity / structural invariants ----------------------------
@@ -48,7 +49,7 @@ def test_generated_catalog_json_file_loads_and_validates():
 
         write_catalog(catalog, CATALOG_PATH)
     catalog = load_catalog(CATALOG_PATH)
-    assert len(catalog.metrics) == 43
+    assert len(catalog.metrics) == 44
 
 
 def test_no_duplicate_names_no_invalid_enum_values():
@@ -61,13 +62,14 @@ def test_no_duplicate_names_no_invalid_enum_values():
         assert m.priority == "Review"
 
 
-def test_43_metric_completeness():
+def test_metric_completeness():
     catalog = generate_catalog(REAL_SKILLS_ROOT, generated_at="2026-08-27T00:00:00Z")
-    assert len(catalog.metrics) == 43
+    assert len(catalog.metrics) == 44
     node = catalog.by_exporter("node-exporter")
     dcgm = catalog.by_exporter("dcgm-exporter")
     assert len(node) == 16
     assert len(dcgm) == 27
+    assert [metric.name for metric in catalog.by_exporter("slingshot")] == [SIMULATOR_METRIC]
 
 
 # ---- consistency with SkillIndex's own view of the metric universe -----
@@ -143,28 +145,8 @@ def test_check_metric_directory_script_still_passes():
 # ---- deterministic / idempotent generation ------------------------------
 
 
-def test_regenerating_production_catalog_from_vendor_source_matches_committed_artifact():
-    """If catalog.json has been committed, regenerating it fresh from the
-    REAL production source -- the vendor metric document, joined against
-    the skill package's existing Markdown for reference_path resolution
-    -- with the same generated_at must produce byte-identical content:
-    proof the production generator (scripts/generate_production_catalog.py)
-    is deterministic and that the committed artifact isn't stale relative
-    to its actual source.
-
-    Supersedes the old invariant this test used to check (regenerating
-    from Markdown alone via generate_catalog() and comparing to
-    committed): that was correct before Batch 2's vendor-source cutover,
-    when Markdown was the sole source of catalog metadata, but is not a
-    meaningful invariant anymore -- generate_catalog()'s Markdown-derived
-    `help`/`category`/`unit` values now deliberately diverge from the
-    vendor-sourced committed catalog by design (see
-    tests/test_generate_production_catalog.py's own diff coverage, and
-    tests/test_vendor_catalog.py's candidate-vs-committed divergence
-    check, which is the right place to assert THAT specific difference).
-    This test asserts the analogous-but-correct property against the
-    metric universe's actual current source of truth instead.
-    """
+def test_committed_catalog_matches_the_vendor_artifact_plus_the_reviewed_simulator_entry():
+    """Preserve exact vendor rows and require provenance for the sole reviewed addition."""
     if not CATALOG_PATH.exists():
         return  # nothing to compare yet; covered by the other tests.
     from scripts.generate_production_catalog import generate_production_catalog
@@ -174,4 +156,24 @@ def test_regenerating_production_catalog_from_vendor_source_matches_committed_ar
     regenerated, _rejected_rows = generate_production_catalog(
         vendor_doc, REAL_SKILLS_ROOT, generated_at=committed.generated_at
     )
-    assert committed.to_dict() == regenerated.to_dict()
+    reviewed = committed.get(SIMULATOR_METRIC)
+    assert reviewed is not None and regenerated.get(SIMULATOR_METRIC) is None
+    assert reviewed.type == "gauge" and reviewed.status == "approved"
+    assert reviewed.reference_path == "references/slingshot/congestion.md"
+    assert reviewed.dimensions == ("location", "switch", "port")
+    assert reviewed.unit is None
+    assert "Simulator metadata reports gauge" in reviewed.help
+    assert "Provisional unit: percent on a 0-100 scale" in reviewed.help
+    assert "vendor confirmation is pending" in reviewed.help
+    assert committed.to_dict() == {
+        **regenerated.to_dict(), "metrics": [*regenerated.to_dict()["metrics"], reviewed.to_dict()],
+    }
+
+
+def test_simulator_reference_documents_the_raw_threshold_window_and_caveats():
+    reference = (REAL_SKILLS_ROOT / "references/slingshot/congestion.md").read_text(encoding="utf-8")
+    assert f'{SIMULATOR_METRIC}{{location="<Port>"}} > 75' in reference
+    assert "inclusive interval from T minus five minutes through T" in reference
+    assert "Keep every returned series and its labels" in reference
+    assert "## Interpretation" in reference
+    assert "Data availability remains unknown without a separate coverage check" in reference

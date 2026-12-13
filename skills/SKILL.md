@@ -78,6 +78,8 @@ SKILL.md (this file)
  ├─ references/dcgm-exporter/memory.md     (memory metric definitions)
  ├─ references/dcgm-exporter/interconnect.md (interconnect metric definitions)
  ├─ references/dcgm-exporter/reliability.md (reliability metric definitions)
+ ├─ references/slingshot/overview.md       (fabric telemetry scope)
+ ├─ references/slingshot/congestion.md     (port congestion metric)
  ├─ references/prometheus-fundamentals.md  (PromQL mechanics)
  ├─ references/opensearch-logs/overview.md (log-domain scope, entity model, shared caveats)
  ├─ references/opensearch-logs/fabric-health.md (fabric health index family)
@@ -139,6 +141,8 @@ remove, or change which reference that metric's requests route to.
 | GPU memory (VRAM) capacity used/free, memory controller utilization, DRAM bandwidth utilization, or whether a workload is memory-bound/bandwidth-bound | prometheus | [references/dcgm-exporter/memory.md](references/dcgm-exporter/memory.md) |
 | PCIe or NVLink transmit/receive traffic throughput | prometheus | [references/dcgm-exporter/interconnect.md](references/dcgm-exporter/interconnect.md) |
 | GPU ECC errors, retired or pending-retirement memory pages, or NVLink error/recovery health signals | prometheus | [references/dcgm-exporter/reliability.md](references/dcgm-exporter/reliability.md) |
+| Slingshot telemetry scope or which fabric metrics are covered | prometheus | [references/slingshot/overview.md](references/slingshot/overview.md) |
+| Slingshot port congestion, Cassini receive congestion, or elevated congestion samples on a port | prometheus | [references/slingshot/congestion.md](references/slingshot/congestion.md) |
 | PromQL syntax: selectors, Counter/Gauge/Histogram handling, functions, aggregation, time modifiers | prometheus | [references/prometheus-fundamentals.md](references/prometheus-fundamentals.md) |
 | The OpenSearch log domain's overall scope, which registered index family a log question belongs to, or what log search does *not* cover | opensearch | [references/opensearch-logs/overview.md](references/opensearch-logs/overview.md) |
 | Slingshot fabric health logs: switch or port faults, link errors, flapping or disabled ports, fabric health state (healthy vs critical), switch heartbeat documents, switches that stopped sending heartbeats, recurring port faults, unhealthy racks or chassis | opensearch | [references/opensearch-logs/fabric-health.md](references/opensearch-logs/fabric-health.md) |

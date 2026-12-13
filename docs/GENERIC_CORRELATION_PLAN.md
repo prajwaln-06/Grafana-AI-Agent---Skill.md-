@@ -1,0 +1,22 @@
+# Generic correlation implementation plan
+
+| Package | Scope |
+|---|---|
+| WP1 | Shared OpenSearch families and registry-defined row identity. Complete at `868a221`. |
+| WP2 | Congestion metric reference and catalog entry with verified simulator type and provisional unit. |
+| WP3 | Data-defined source links and the generic provenance check. |
+| WP4 | Exact UTC and anchored time expressions, including the approved registry-driven OpenSearch interval rules. |
+| WP4-CACHE | Resolve `WP1-CACHE-01` in a separate commit, immediately after WP4 and before WP5. Use registry-owned evidence capabilities documented in the skill, and fail closed when capability data is missing. All seven strict expected failures must pass and have their marks removed. The seven ambiguous cases must still fall back to the Router. |
+| WP5 | Generic multi-intent Router instructions and baseline prompt checks. |
+| WP6 | Generic execution of dependency chains with OpenSearch and Prometheus parents. |
+| WP7 | Generic per-intent query, results, execution status, and interpretation. Run offline acceptance checks and request approval for the live simulator run. |
+| WP8 | Retire the legacy path after the acceptance checks and run the final code scan. |
+
+Keep one commit per work package. Cache compatibility changes belong to WP4-CACHE. Changes beyond the approved validator bounds and the live acceptance run require explicit approval.
+
+## WP2 metric evidence
+
+- The simulator exposes the congestion metric as a gauge in both its `# TYPE` line and Prometheus metadata. Prometheus reports a blank unit. Stored observations of `50`, `75`, `80`, and `100` support a provisional percent interpretation on a 0–100 scale for the simulator exercise. The deployed type and unit still await vendor confirmation.
+- The shared `app/catalog/catalog.json` retains the 43 vendor-generated entries and adds one simulator-reviewed entry through the existing catalog approval and serialization functions. Its trusted `unit` field is `null`, and its help text records the provisional scale and provenance. The vendor document remains the source for the other 43 entries.
+- The vendor-only generator produces 43 entries. When regenerating the shared artifact, retain the reviewed simulator row until the corresponding vendor record replaces it. The catalog consistency tests check both the vendor rows and the separate approved entry.
+- The exercise uses an inclusive five-minute window and a raw-value threshold of strictly greater than `75`. The threshold does not require a unit conversion. The domain reference records the limits of interpretation and requires a verified deployed unit for unit-dependent operations.
