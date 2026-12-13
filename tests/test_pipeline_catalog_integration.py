@@ -125,7 +125,7 @@ def test_router_narrowing_falls_back_to_full_section4_when_catalog_unavailable(s
     """If the catalog genuinely fails to load (or there is none), Router
     narrowing must degrade to exactly the pre-catalog full Section 4 --
     never an error, never a partially-built prompt."""
-    settings = _settings(skills_root)
+    settings = _settings(skills_root, event_correlation_enabled=True)
     full_section4 = skill_index.section("## 4.")
 
     with patch.object(llm_client, "call_llm_json", side_effect=[_router_resp(), _gen_resp()]) as mock_call, \
@@ -173,7 +173,7 @@ def test_router_narrowing_always_keeps_rows_the_catalog_does_not_cover(skill_ind
 
 
 def test_router_narrowing_catalog_miss_falls_back_to_full_section4(skill_index, skills_root, real_catalog):
-    settings = _settings(skills_root)
+    settings = _settings(skills_root, event_correlation_enabled=True)
     full_section4 = skill_index.section("## 4.")
 
     with patch.object(llm_client, "call_llm_json", side_effect=[_router_resp(), _gen_resp()]) as mock_call, \
@@ -252,7 +252,7 @@ def test_router_narrowing_low_confidence_hit_falls_back_to_full_section4(skill_i
     Simulated by stubbing search() to return one weak, low-scoring
     candidate rather than relying on a real question that happens to
     score low."""
-    settings = _settings(skills_root, catalog_narrow_min_score=2.0)
+    settings = _settings(skills_root, catalog_narrow_min_score=2.0, event_correlation_enabled=True)
     full_section4 = skill_index.section("## 4.")
 
     weak_entry = CatalogEntry(

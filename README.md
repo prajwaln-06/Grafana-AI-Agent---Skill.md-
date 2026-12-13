@@ -12,7 +12,7 @@ short, developer-facing "how do I run this" version.
 
 ## Local simulator and agent
 
-From the simulator's compose directory, start the stack with `docker compose -f docker-compose.yml -f docker-compose.opensearch.yml up -d`. The local demo uses Prometheus on 9090, OpenSearch on 9250, and the simulator controller on 8000. In a repository PowerShell terminal, set `$env:AGENT_PORT="8100"` and run `.\.venv\Scripts\python.exe run_server.py`. Load `. .\scripts\qa_helpers.ps1` in the query terminal. [Mentor demonstration runbook](docs/MENTOR_DEMO_RUNBOOK.md)
+From the simulator's compose directory, start the stack with `docker compose -f docker-compose.yml -f docker-compose.opensearch.yml up -d`. The local stack uses Prometheus on 9090, OpenSearch on 9250, and the simulator controller on 8000. In a repository PowerShell terminal, set `$env:AGENT_PORT="8100"` and run `.\.venv\Scripts\python.exe run_server.py`. Load `. .\scripts\qa_helpers.ps1` in the query terminal.
 
 ## Repository housekeeping
 
@@ -252,9 +252,9 @@ on `POST /api/v1/admin/reload-skill`.
 
 ## Slingshot LinkDown correlation (opt-in)
 
-A Slingshot LinkDown investigation can use the dedicated workflow to resolve the neighbor, find overlapping
+A Slingshot LinkDown investigation uses the shared Router and staged query generation to resolve the neighbor, find overlapping
 Slurm jobs, and examine stored port congestion samples. The feature defaults off. The runbook covers source-scope
-assertions, settings, and a self-contained synthetic demo. See [docs/EVENT_CORRELATION.md](docs/EVENT_CORRELATION.md).
+assertions and settings. See the [correlation reference](docs/EVENT_CORRELATION.md) and the [correlation demo test](docs/CORRELATION_DEMO_TEST.md).
 
 ## What's implemented vs. pending
 

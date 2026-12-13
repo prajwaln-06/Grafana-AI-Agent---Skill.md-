@@ -1,0 +1,19 @@
+{
+  "catalog_version": "1.0",
+  "generated_at": "2026-12-13T00:00:00Z",
+  "metrics": [
+    {
+      "name": "congestion_rxcongestion_cassini_blockedpercentage",
+      "type": "gauge",
+      "help": "Synthetic exercise series supplying individual Slingshot port congestion samples. Production units and semantics are unconfirmed.",
+      "unit": null,
+      "keywords": ["slingshot", "linkdown", "same-port congestion", "cassini"],
+      "category": "Fabric congestion",
+      "priority": "Review",
+      "exporter": "slingshot",
+      "status": "approved",
+      "reference_path": "references/event-correlation.md",
+      "dimensions": ["location", "switch", "port"]
+    }
+  ]
+}

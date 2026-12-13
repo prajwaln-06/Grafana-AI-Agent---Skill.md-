@@ -8,15 +8,16 @@ authority on overlap (`start_time <= EventTimestamp < end_time`) and identity
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from app.event_correlation.dataset import DatasetContext
 from app.event_correlation.errors import EventCorrelationError, InvalidRecordError
-from app.event_correlation.fields import FieldResolutionError, PhysicalFields, fetch_physical_fields
+from app.event_correlation.fields import PhysicalFields, fetch_physical_fields
 from app.event_correlation.models import (
     JobEvidence, SlingshotEvent, SlurmJob, StageFailure, TimeComparison, TopologyMapping, TopologyResolution,
 )
+from app.event_correlation.query_generation import QueryGenerator
 from app.event_correlation.registry import JOBS_PATTERN_ID, get_event_registry, require_pattern
 from app.event_correlation.rules import half_open_comparison
 from app.event_correlation.schema import SLURM_JOBS
@@ -146,7 +147,8 @@ class JobFetchResult:
 
 def fetch_jobs(port: SearchPort, dataset: DatasetContext, event: SlingshotEvent, resolution: TopologyResolution, *,
                registry: IndexRegistry | None = None,
-               max_documents: int = DEFAULT_MAX_JOB_DOCUMENTS) -> JobFetchResult:
+               max_documents: int = DEFAULT_MAX_JOB_DOCUMENTS,
+               generator: QueryGenerator | None = None) -> JobFetchResult:
     """Query and evaluate jobs for a resolved topology. Zero overlapping jobs is a successful result;
     a source failure, an incomplete response or an invalid document is a StageFailure."""
     event.dataset.require_same(dataset, "event")
@@ -163,7 +165,15 @@ def fetch_jobs(port: SearchPort, dataset: DatasetContext, event: SlingshotEvent,
     try:
         fields = fetch_physical_fields(port, SLURM_JOBS, entry, exact=EXACT_FIELDS, dates=DATE_FIELDS)
         query = build_job_query(dataset, mapping, event.event_timestamp, fields, entry, max_documents=max_documents)
-    except FieldResolutionError as exc:
+        if generator is not None:
+            body = generator.generate(STAGE, {
+                "index": entry.index_pattern, "fields": fields.as_dict(),
+                "required_values": {"server_name": mapping.slurm_server, "geoname": mapping.node_geoname},
+                "event_time": format_utc(event.event_timestamp),
+                "projection": entry.output_projection, "size": max_documents,
+            }, {"query": query.body})
+            query = replace(query, body=body)
+    except EventCorrelationError as exc:
         return fail(exc.code, str(exc))
 
     execution = run_search(port, entry, query, fields=fields,

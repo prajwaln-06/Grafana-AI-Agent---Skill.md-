@@ -1,9 +1,8 @@
 """Query records and guarded execution through the existing OpenSearch client.
 
-Queries are built deterministically in Python from closed templates (event_query.py,
-job_query.py), not written by a model. Before anything is sent this module checks
-that the index is the registered one and that the body only uses the template's
-constructs, then calls `SearchPort.search`. The production port wraps the existing
+After stage validation, this module checks that the index is registered and that
+the body uses only the supported query constructs, then calls `SearchPort.search`.
+The production port wraps the existing
 `app.opensearch_client.search`; tests and demos can supply a local adapter.
 
 A query is reported as executed only if the port was actually called.

@@ -10,7 +10,7 @@ from google.adk.events.event import Event
 from google.adk.agents.invocation_context import InvocationContext
 
 from app.catalog import runtime as catalog_runtime
-from app.pipeline import ALREADY_EXECUTED_MARKER, PipelineContext, run_pipeline
+from app.pipeline import ALREADY_EXECUTED_MARKER, PipelineContext, route_before_cache, run_pipeline
 from app.config import get_settings
 from app import executor
 from app.event_correlation import service as event_correlation_service
@@ -44,6 +44,13 @@ def _cache_scope(ctx) -> str:
 def _response_message(ctx, payload: dict) -> str:
     os_timings.finish(payload, ctx.invocation_id)
     return json.dumps(payload)
+
+
+def _pipeline_timeout_payload(settings, trace: ExecutionTrace | None = None) -> dict:
+    if trace is not None and trace.active:
+        return {"result": event_correlation_service.timeout_response(trace), "session_id": None}
+    return {"error": f"The query pipeline took longer than {settings.pipeline_timeout_seconds:.0f}s and was aborted. "
+                     "Please try again."}
 
 
 def _cache_snapshot(entry: dict) -> dict:
@@ -178,45 +185,33 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
         else:
             pipeline_context = PipelineContext()
 
-        # 3a. A fresh, explicit Slingshot LinkDown investigation uses the dedicated workflow.
         fresh_question = not (previous_question and previous_result)
-        if fresh_question and event_correlation_service.is_enabled(settings):
-            intent = event_correlation_service.parse_question(question)
-            if intent is not None:
-                trace = ExecutionTrace(settings.pipeline_timeout_seconds)
-                try:
-                    result = await asyncio.wait_for(
-                        asyncio.to_thread(event_correlation_service.run, question, intent, settings, trace=trace),
-                        timeout=trace.remaining(),
-                    )
-                except TimeoutError:
-                    logger.warning("Event correlation reached its deadline")
-                    result = event_correlation_service.timeout_response(trace)
-                except Exception:
-                    logger.exception("Event correlation failed unexpectedly")
-                    yield Event(invocation_id=ctx.invocation_id, author=self.name,
-                                message=_response_message(ctx, {"error": "The event correlation failed unexpectedly. Please try again."}),
-                                state={"previous_question": None, "previous_result": None, "pending_alert_proposal": None})
-                    return
-                if trace.remaining() <= 0 and result.get("reason") != "timeout":
-                    result = event_correlation_service.timeout_response(trace)
-                yield Event(
-                    invocation_id=ctx.invocation_id,
-                    author=self.name,
-                    message=_response_message(ctx, {"result": result, "session_id": None}),
-                    state={"previous_question": None, "previous_result": None, "pending_alert_proposal": None},
-                )
+        trace = ExecutionTrace(settings.pipeline_timeout_seconds) if settings.event_correlation_enabled else None
+        pipeline_context.correlation_trace = trace
+        allow_os_cache = allow_prom_cache = fresh_question and bool(question.strip())
+        if trace is not None and allow_os_cache and (
+            settings.opensearch_result_cache_enabled or settings.opensearch_query_plan_cache_enabled
+            or prom_plan_cache.enabled(settings)
+        ):
+            # A generic cache cannot answer a request the Router identified as a correlation.
+            try:
+                cache_source = await asyncio.wait_for(
+                    route_before_cache(question, skill_index, settings, pipeline_context), timeout=trace.remaining())
+            except TimeoutError:
+                yield Event(invocation_id=ctx.invocation_id, author=self.name,
+                            message=_response_message(ctx, _pipeline_timeout_payload(settings)))
                 return
+            allow_os_cache = cache_source == "opensearch"
+            allow_prom_cache = cache_source == "prometheus"
 
         # 3b. OpenSearch result cache (app/opensearch_catalog/query_cache.py). Only a FRESH question
         # may be answered from it -- never the answer to a clarification -- and a hit has already
         # been re-proved against the current registry, live field view, configuration and skill text
-        # and re-run through the guard. It skips the Router/Generator LLM calls, validation and every
-        # OpenSearch search. A miss, a disabled cache or any cache error falls through to the pipeline.
-        fresh_question = not (previous_question and previous_result)
+        # and re-run through the guard. It skips generation and data searches. With correlation
+        # disabled, a hit also skips routing. A miss or cache problem falls through to the pipeline.
         cache_scope = _cache_scope(ctx)
         write_generation = os_runtime.cache_write_generation()
-        if fresh_question and question.strip():
+        if allow_os_cache:
             cached = await asyncio.to_thread(
                 os_runtime.lookup_cached_result, question, cache_scope, settings, skill_index)
             if cached is not None:
@@ -233,15 +228,15 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
                 return
 
         # 3c. OpenSearch QUERY-PLAN cache (app/opensearch_catalog/plan_cache.py). Reached only after a
-        # result-cache miss, and only for a fresh question. A hit skips the Router/Generator LLM calls
-        # but NOT validation or execution: the stored plan has been re-proved against the current
+        # result-cache miss, and only for a fresh question. A hit skips generation and runs validation
+        # and execution: the stored plan has been re-proved against the current
         # registry, live field view, configuration and skill text and re-run through the guard, and
         # the executor (full guard again) runs it against OpenSearch NOW, so the data is fresh. Its
         # relative time ("now-15m") is evaluated at execution time. If the plan is rejected at any
         # point it is evicted and the normal pipeline below runs; the answer carries
         # `execution.metadata.query_plan_cache` (separate from `result_cache`).
         plan_invalidation: str | None = None
-        if fresh_question and question.strip():
+        if allow_os_cache:
             lookup = await asyncio.to_thread(
                 os_runtime.lookup_cached_plan, question, cache_scope, settings, skill_index)
             plan_invalidation = lookup.invalidation_reason
@@ -274,7 +269,7 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
         # 3d. Prometheus QUERY-PLAN cache (app/prometheus_plan_cache.py). Reached only after the
         # OpenSearch caches missed, only for a fresh question and only when PROMETHEUS_QUERY_PLAN_CACHE_
         # ENABLED is set (otherwise nothing below runs and responses are exactly as before). A hit
-        # skips the Router/Generator LLM calls but NOT validation or execution: the stored plan has
+        # skips generation and runs validation and execution: the stored plan has
         # been re-proved (fingerprints + the real validator against the current metric directory,
         # live labels and catalog status) and Prometheus is queried again NOW, so the data is fresh;
         # its relative window ("now-1h") is evaluated at execution time. Nothing but the plan is
@@ -282,7 +277,7 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
         # the answer carries `execution.metadata.query_plan_cache` (`cache: "prometheus"`).
         prom_invalidation: str | None = None
         prom_baseline = None
-        if fresh_question and question.strip() and prom_plan_cache.enabled(settings):
+        if allow_prom_cache and prom_plan_cache.enabled(settings):
             prom_lookup = await asyncio.to_thread(
                 prom_plan_cache.lookup, question, cache_scope, settings, skill_index)
             prom_invalidation = prom_lookup.invalidation_reason
@@ -320,26 +315,22 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
         try:
             contract = await asyncio.wait_for(
                 run_pipeline(question, skill_index, settings, context=pipeline_context, **pipeline_kwargs),
-                timeout=settings.pipeline_timeout_seconds,
+                timeout=trace.remaining() if trace is not None else settings.pipeline_timeout_seconds,
             )
         except asyncio.TimeoutError:
             logger.error("Pipeline timed out after %.0fs", settings.pipeline_timeout_seconds)
-            yield Event(
-                invocation_id=ctx.invocation_id,
-                author=self.name,
-                message=_response_message(ctx, {
-                    "error": f"The query pipeline took longer than {settings.pipeline_timeout_seconds:.0f}s and was aborted. Please try again."
-                }),
-            )
+            payload = _pipeline_timeout_payload(settings, trace)
+            yield Event(invocation_id=ctx.invocation_id, author=self.name, message=_response_message(ctx, payload))
             return
         except LLMCallError:
             raise
         except Exception:
             logger.exception("Pipeline failed for question: %s", question)
+            subject = "event correlation" if trace is not None and trace.active else "query pipeline"
             yield Event(
                 invocation_id=ctx.invocation_id,
                 author=self.name,
-                message=_response_message(ctx, {"error": "The query pipeline failed unexpectedly. Please try again."}),
+                message=_response_message(ctx, {"error": f"The {subject} failed unexpectedly. Please try again."}),
             )
             return
 

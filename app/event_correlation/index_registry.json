@@ -6,7 +6,7 @@
       "index_pattern": "slingshot_portstate",
       "domain_reference": "references/opensearch-logs/slingshot-portstate.md",
       "enabled": true,
-      "description": "Slingshot port-state events (used by the dedicated event_correlation workflow)",
+      "description": "Slingshot port-state records for the LinkDown event evidence stage, selected by EventTimestamp",
       "time_field": "EventTimestamp",
       "display_time_fields": [
         "TimeStamp",
@@ -68,7 +68,7 @@
       "index_pattern": "slurm_jobs-*",
       "domain_reference": "references/opensearch-logs/slurm-jobs.md",
       "enabled": true,
-      "description": "Slurm job documents, one per node location (used by the dedicated event_correlation workflow)",
+      "description": "Slurm job documents for the event-time workload evidence stage, matched on topology server and geoname",
       "time_field": "start_time",
       "display_time_fields": [
         "@timestamp"

@@ -7,14 +7,15 @@ The event time is `EventTimestamp`; `@timestamp` is never used for it.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
 
 from app.event_correlation.dataset import DatasetContext
 from app.event_correlation.errors import EventCorrelationError, InvalidRecordError
-from app.event_correlation.fields import FieldResolutionError, PhysicalFields, fetch_physical_fields
+from app.event_correlation.fields import PhysicalFields, fetch_physical_fields
 from app.event_correlation.models import EDGE_PORT_TYPE, LINK_DOWN_STATE, SlingshotEvent, StageFailure
+from app.event_correlation.query_generation import QueryGenerator
 from app.event_correlation.registry import PORTSTATE_PATTERN_ID, get_event_registry, require_pattern
 from app.event_correlation.schema import SLINGSHOT_PORTSTATE
 from app.event_correlation.search import GeneratedQuery, SearchExecution, SearchPort, run_search
@@ -23,7 +24,6 @@ from app.opensearch_catalog.registry import IndexRegistry, PatternEntry
 
 STAGE = "event_query"
 DEFAULT_MAX_EVENTS = 100
-EXACT_FIELDS = ("PortType", "PortState", "Port", "Neighbor")
 DATE_FIELDS = ("EventTimestamp",)
 MAX_CANDIDATES_SHOWN = 10
 
@@ -100,7 +100,8 @@ class EventFetchResult:
         return self.failure is None
 
 
-def fetch_events(port: SearchPort, request: EventRequest, *, registry: IndexRegistry | None = None) -> EventFetchResult:
+def fetch_events(port: SearchPort, request: EventRequest, *, registry: IndexRegistry | None = None,
+                 generator: QueryGenerator | None = None) -> EventFetchResult:
     """Generate, execute and validate the event query. Source problems become a StageFailure;
     zero matching events is a successful, empty result."""
     registry = registry or get_event_registry()
@@ -110,10 +111,20 @@ def fetch_events(port: SearchPort, request: EventRequest, *, registry: IndexRegi
         return EventFetchResult(request=request, failure=StageFailure(STAGE, code, message), **kw)
 
     try:
-        exact = (*EXACT_FIELDS, "Switch") if request.switch is not None else EXACT_FIELDS
+        selectors = {name: value for name, value in (("Port", request.port), ("Switch", request.switch),
+                                                       ("Neighbor", request.neighbor)) if value is not None}
+        exact = ("PortType", "PortState", *selectors)
         fields = fetch_physical_fields(port, SLINGSHOT_PORTSTATE, entry, exact=exact, dates=DATE_FIELDS)
         query = build_event_query(request, fields, entry)
-    except (FieldResolutionError, EventQueryError) as exc:
+        if generator is not None:
+            body = generator.generate(STAGE, {
+                "index": entry.index_pattern, "fields": fields.as_dict(),
+                "required_values": {"PortType": EDGE_PORT_TYPE, "PortState": LINK_DOWN_STATE, **selectors},
+                "window_start": format_utc(request.window_start), "window_end": format_utc(request.window_end),
+                "projection": entry.output_projection, "size": request.max_events,
+            }, {"query": query.body})
+            query = replace(query, body=body)
+    except EventCorrelationError as exc:
         return fail(exc.code, str(exc))
 
     execution = run_search(port, entry, query, fields=fields, resolved_time_range={

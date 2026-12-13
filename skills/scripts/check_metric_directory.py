@@ -42,7 +42,7 @@ def parse_metric_directory(overview_path: Path) -> dict[str, Path]:
     """Returns {metric_name: resolved domain file path} from the Metric Directory table."""
     metrics: dict[str, Path] = {}
     in_table = False
-    for line in overview_path.read_text().splitlines():
+    for line in overview_path.read_text(encoding="utf-8").splitlines():
         if line.strip().startswith("| Domain | Intent"):
             in_table = True
             continue
@@ -63,7 +63,7 @@ def parse_domain_metrics(domain_path: Path) -> set[str]:
     if not domain_path.exists():
         return set()
     metrics = set()
-    for line in domain_path.read_text().splitlines():
+    for line in domain_path.read_text(encoding="utf-8").splitlines():
         m = DOMAIN_METRIC_HEADER_RE.match(line)
         if m:
             metrics.add(m.group(1))
@@ -159,7 +159,7 @@ def check_routing_links_resolve(skill_root: Path) -> list[str]:
     skill_md = skill_root / "SKILL.md"
     if not skill_md.exists():
         return [f"{skill_md} not found."]
-    for line in skill_md.read_text().splitlines():
+    for line in skill_md.read_text(encoding="utf-8").splitlines():
         if "§4" in line or "routing table" in line.lower():
             continue
         for m in SKILL_ROUTING_LINK_RE.finditer(line):

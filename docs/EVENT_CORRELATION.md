@@ -6,13 +6,13 @@ This opt-in workflow selects a Slingshot edge-port LinkDown, resolves its neighb
 
 | Setting | Purpose |
 | --- | --- |
-| EVENT_CORRELATION_ENABLED | Defaults to false. Enables dedicated LinkDown investigations. Ordinary log listings and explanations use the general agent. |
+| EVENT_CORRELATION_ENABLED | Defaults to false. Makes LinkDown investigations available to the shared Router. |
 | EVENT_CORRELATION_CLUSTER | Requested dataset scope. Defaults to training-cluster. |
 | EVENT_CORRELATION_OPENSEARCH_CLUSTER | Required operator assertion for the dataset served by OPENSEARCH_URL, covering both slingshot_portstate and slurm_jobs-*. |
 | EVENT_CORRELATION_PROMETHEUS_CLUSTER | Required independent operator assertion for the dataset served by PROMETHEUS_URL. |
 | EVENT_CORRELATION_TOPOLOGY_PATH | Required local path to the topology JSON file. Use a path visible inside the process or container. |
 | OPENSEARCH_URL and PROMETHEUS_URL | Existing HTTP endpoints. OpenSearch also uses OPENSEARCH_AUTH_USERNAME and OPENSEARCH_AUTH_PASSWORD when supplied. |
-| PIPELINE_TIMEOUT_SECONDS | Overall time budget. Each source timeout is capped by the time remaining before the call. |
+| PIPELINE_TIMEOUT_SECONDS | Overall time budget for routing, generation, and correlation execution. Per-call timeouts for stage generation and source requests fit within the remaining budget. |
 
 Point each URL at the intended single-cluster dataset and set its source assertion independently. An assertion is deployment metadata. The response records its provenance as operator_assertion with backend_observed false. If either scope is missing or differs from the requested scope, no source is contacted. The correlation queries carry no cluster field or label. Changing only EVENT_CORRELATION_CLUSTER cannot relabel evidence. Update the endpoint and its assertion together when moving a deployment.
 
@@ -26,8 +26,19 @@ Use an investigation such as:
 
 - Which jobs were running during the Slingshot LinkDown at 2026-07-21T18:15:00Z, and was there congestion?
 - Investigate the Slingshot LinkDown on port 'x1000c1r3j100p0' at 2026-07-21T18:15:00Z on switch x1000c1r3b0.
+- When the Slingshot edge link went down between 2026-07-21T18:10:00Z and 2026-07-21T18:20:00Z, which jobs were active for neighbor x1000c1s0b0n1h0?
 
 One ISO-8601 UTC timestamp ending in Z selects an exact EventTimestamp. Two select an inclusive search window. Use one exact identifier per port, switch, or neighbor selector. Single and double quotes are accepted. Malformed or conflicting explicit selectors return needs_clarification before source calls. If the search returns several distinct events, submit a new full question with the intended timestamp and selectors.
+
+## Router, Generator, and Validator
+
+For a normal question such as “How much memory is available?”, the Router selects the Node Exporter memory reference. The Generator uses the metric catalog and discovered labels to write an instant PromQL query. The Validator checks the query contract and the executor fetches the result from Prometheus. A normal OpenSearch read follows the same sequence with the index registry, live mapping, and DSL guard.
+
+The shared Router selects the correlation skill and proposes the event time and selectors. The pipeline checks each proposed value against the question before querying any source. With correlation enabled, the Router runs before ordinary query caches so that a cached log listing cannot answer a correlation request. An ordinary single-source read can still use its datasource's caches after routing.
+
+The Generator gets one source stage at a time. It uses the correlation OpenSearch registry and live field mappings for event and job queries, and the correlation metric catalog for the stored-sample query. The Validator checks the exact stage predicates and limits before execution. A rejected draft gets one repair attempt. Repeated rejection stops the stage with `query_validation_failed`; the backend never receives the rejected draft.
+
+Each next stage uses the evidence established by the previous stages. OpenSearch must identify one event before the configured topology can resolve its neighbor. The job query uses the resolved server and geoname. The metric query uses the exact port from the selected event. The evaluator rechecks the retrieved records and computes the assessment from the verified evidence.
 
 OpenSearch matches PortType edge and PortState LinkDown using EventTimestamp. The job query matches the mapped server_name and geoname and requires start_time <= EventTimestamp < end_time. It deduplicates job documents by server_name and job_id. The 200-document cap fails with incomplete_results if the exact total exceeds the returned documents. Safe pagination would need a consistent snapshot and a stable cursor across daily indices. The current workflow keeps the bounded query and withholds partial job findings.
 
@@ -49,33 +60,4 @@ The result includes generated queries and the execution status of each stage. Th
 
 An overall deadline returns HTTP 504 with its structured result, timed-out stage, and audit history. An already running blocking request can outlast the deadline. The workflow closes the trace and prevents that operation from advancing to a later stage or publishing a finished result.
 
-## Reproducible synthetic demo
-
-The checked-in fixtures include the topology, the mentor example, a job ending exactly at the event, a second port with a reading of exactly 75, and a port with no event.
-
-From the repository root with project dependencies installed, run:
-
-~~~powershell
-python scripts/demo_event_correlation.py
-~~~
-
-This starts HTTP fixture handlers on loopback, sends requests through the real application API and clients, and asserts the positive correlation, the below-threshold result, and the empty event result. It uses in-process configuration and does not change the local environment file.
-
-To send the same requests over HTTP, start:
-
-~~~powershell
-python scripts/demo_event_correlation.py --serve 8088
-~~~
-
-In another shell, run:
-
-~~~powershell
-$question = "Investigate Slingshot LinkDown on port 'x1000c1r3j100p0' at 2026-07-21T18:15:00Z"
-$result = Invoke-RestMethod http://127.0.0.1:8088/api/v1/query -Method Post -ContentType application/json -Body (@{question=$question} | ConvertTo-Json)
-if ($result.result.status -ne 'completed' -or $result.result.event_correlation.jobs[0].identity.job_id -ne '38646') { throw 'Unexpected positive result' }
-$empty = $question.Replace('j100p0', 'j199p0')
-$result = Invoke-RestMethod http://127.0.0.1:8088/api/v1/query -Method Post -ContentType application/json -Body (@{question=$empty} | ConvertTo-Json)
-if ($result.result.status -ne 'no_event') { throw 'Expected an empty event result' }
-~~~
-
-To exercise a real backfilled Prometheus, set PROMETHEUS_DIR to the directory containing prometheus and promtool, then run python -m pytest tests/test_event_correlation_prometheus_live.py -q. That suite checks both time bounds and the subsecond spike against the binary. The demo and backfill suite use synthetic records. The existing simulator needs its own suitable index families, telemetry, and topology fixture before simulator integration can be verified.
+Run the [correlation demo test](CORRELATION_DEMO_TEST.md) for the reproducible fixture checks and the manual Gemini questions.

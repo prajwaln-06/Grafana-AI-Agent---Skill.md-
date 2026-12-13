@@ -1,4 +1,4 @@
-"""Route and run dedicated Slingshot LinkDown investigations."""
+"""Validate routed LinkDown requests and run the staged evidence workflow."""
 from __future__ import annotations
 
 import re
@@ -15,15 +15,15 @@ from app.event_correlation.execution import DeadlineExceeded, ExecutionTrace, Tr
 from app.event_correlation.formatter import format_result, result_to_dict
 from app.event_correlation.metric_query import MetricPort, PrometheusClientPort
 from app.event_correlation.models import CorrelationResult, CorrelationStatus
+from app.event_correlation.query_generation import QueryGenerator
 from app.event_correlation.search import ClientSearchPort, SearchPort
 from app.event_correlation.timeutil import parse_utc
 from app.event_correlation.topology import TopologyFixture
 from app.opensearch_catalog.redaction import RedactionPolicy, safe_diagnostic
 
 MODE = "event_correlation"
+REFERENCE = "references/event-correlation.md"
 
-_SLINGSHOT = re.compile(r"\bslingshot\b", re.IGNORECASE)
-_LINKDOWN = re.compile(r"\blink[\s_-]?down\b", re.IGNORECASE)
 _ISO_UTC = re.compile(r"(?<![\dT:.-])\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z(?![\w])")
 # Anything that LOOKS like a timestamp (a date, a clock time, a compact or epoch form, with or without an
 # offset/zone), whether or not it is one we support. Every such token must be exactly a supported `_ISO_UTC`
@@ -39,29 +39,19 @@ _TIMESTAMP_LIKE = re.compile(
 # A bare 10-13 digit number is read as an epoch timestamp (unsupported) UNLESS it is explicitly labelled as a job
 # identifier ("job 1721585700", "job_id: 1721585700", "job-id=1721585700"): Slurm job ids can be that long.
 _JOB_LABEL_BEFORE = re.compile(r"\bjob(?:[\s_-]*id)?[\s:=#]*$", re.IGNORECASE)
-_INVESTIGATION = re.compile(
-    r"\b(?:correlat\w*|investigat\w*|root cause|congestion|affected|impact\w*|jobs? (?:were|ran|running))\b",
-    re.IGNORECASE,
-)
-_LOG_REQUEST = re.compile(
-    r"^\s*(?:please\s+)?(?:list|show|count|fetch|find|get)\b[^?.]*\b(?:logs|records|entries)\b",
-    re.IGNORECASE,
-)
-_SHORTHAND = re.compile(
-    r"^\s*slingshot\s+link[\s_-]?down\s+(?:(?:on|for)\s+(?:the\s+)?)?(?:port|switch|neighbor)\b",
-    re.IGNORECASE,
-)
 _SELECTOR = re.compile(r"\b(port(?:s)?|switch(?:es)?|neighbou?rs?)\b", re.IGNORECASE)
 _VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
 _VALUE_PREFIX = re.compile(r"\s*(?:[:=]\s*|\bis\s+)?", re.IGNORECASE)
 _CONTEXT = re.compile(r"\b(?:on|for|at|from|with|using|to|of)\s+(?:the\s+)?$", re.IGNORECASE)
+_ARTICLE = re.compile(r"\b(?:the|a|an|its|same|that|this)\s+$", re.IGNORECASE)
 _CONNECTOR = re.compile(r"\s*(?:,|/|&|\||\band\b|\bor\b|\bvs\.?\b|\bnot\b|\bexcept\b)\s*", re.IGNORECASE)
 _NON_IDENTIFIERS = {"a", "an", "and", "at", "before", "between", "congestion", "connected", "during",
                    "event", "for", "has", "in", "is", "link", "linkdown", "logs", "metric", "metrics",
                    "neighbor", "neighbour", "of", "on", "or", "port", "state", "status", "switch",
                    "telemetry", "that", "the", "was", "which", "with", "showing", "health", "problems",
                    "utilization", "details", "failure", "errors", "uptime", "number", "type", "names",
-                   "slurm", "jobs", "check", "show", "find", "compare", "there", "whether", "any"}
+                   "slurm", "jobs", "check", "show", "find", "compare", "there", "whether", "any",
+                   "congested", "went", "going", "dropped", "had", "showed", "around"}
 SELECTOR_HELP = "Name one identifier per selector (port, switch, or neighbor). Quote identifiers if needed."
 
 TIME_HELP = ("Give the time of the LinkDown event as an ISO-8601 UTC timestamp ending in Z, for example "
@@ -82,10 +72,6 @@ class Intent:
     problem: str | None = None
 
 
-def is_enabled(settings: Settings) -> bool:
-    return bool(settings.event_correlation_enabled)
-
-
 def _selector_values(question: str) -> tuple[dict[str, str], list[tuple[int, int]], str | None]:
     selectors: dict[str, str] = {}
     spans: list[tuple[int, int]] = []
@@ -99,13 +85,18 @@ def _selector_values(question: str) -> tuple[dict[str, str], list[tuple[int, int
         start = prefix.end()
         lead = question[start:start + 1]
         bare = _VALUE.match(question, start)
-        context = bool(_CONTEXT.search(question[:marker.start()]))
+        preceding = question[:marker.start()]
+        context = bool(_CONTEXT.search(preceding))
         assigned = bool(prefix[0].strip())
-        if not (context or assigned or lead in ("'", '"', "`", "[", "{", "/", "<", "*", "@", "#", "?", "?")
-                or (bare and bare[0].lower() not in _NON_IDENTIFIERS)):
-            continue
-        if re.search(r"\b(?:not|except|other than)\s+(?:the\s+)?$", question[:marker.start()], re.IGNORECASE):
+        explicit = assigned or lead in ("'", '"', "`", "[", "{", "/", "<", "*", "@", "#", "?")
+        identifier = bare and bare[0].lower() not in _NON_IDENTIFIERS
+        if (explicit or identifier) and re.search(r"\b(?:not|except|other than)\s+(?:the\s+)?$",
+                                                  preceding, re.IGNORECASE):
             return {}, [], f"The negative {kind} selector could not be applied safely."
+        if _ARTICLE.search(preceding) and not explicit and (not identifier or bare[0].isalpha()):
+            continue
+        if not (context or explicit or identifier):
+            continue
         if lead in ("'", '"'):
             end = question.find(lead, start + 1)
             if end < 0 or not _VALUE.fullmatch(question[start + 1:end]):
@@ -146,20 +137,9 @@ def _is_labelled_job_id(text: str, match: re.Match) -> bool:
     return token.isdigit() and 10 <= len(token) <= 13 and bool(_JOB_LABEL_BEFORE.search(text[:match.start()]))
 
 
-def parse_question(question: str) -> Intent | None:
-    """Parse a correlation intent and fail closed on explicit unsupported selectors."""
-    if not isinstance(question, str) or not (
-        _SLINGSHOT.search(question) and _LINKDOWN.search(question)
-        and (_INVESTIGATION.search(question) or _SHORTHAND.search(question))
-    ):
-        return None
-    log_request = _LOG_REQUEST.search(question)
-    if log_request and not re.search(r"\b(?:and|then)\s+(?:correlat\w*|investigat\w*|check|identify|find|compare)\b",
-                                     question[log_request.end():], re.IGNORECASE):
-        return None
+def literal_constraints(question: str) -> Intent:
+    """Check literal times and labelled identifiers independently of the Router."""
     selectors, selector_spans, selector_problem = _selector_values(question)
-    if not _INVESTIGATION.search(question) and not (selectors or selector_problem):
-        return None
     if selector_problem:
         return Intent(problem_code="ambiguous_selector", problem=f"{selector_problem} {SELECTOR_HELP}")
     def in_selector(match):
@@ -192,6 +172,22 @@ def parse_question(question: str) -> Intent | None:
     return Intent(window_start=stamps[0], window_end=stamps[-1], **selectors)
 
 
+def validate_router_intent(question: str, draft: object) -> Intent:
+    """Accept the Router's proposed constraints only when supported by the question."""
+    literals = literal_constraints(question)
+    if literals.problem_code:
+        return literals
+    keys = {"window_start", "window_end", "port", "switch", "neighbor"}
+    if not isinstance(draft, dict) or set(draft) - keys or (draft.get("window_start"), draft.get("window_end")) != (
+        literals.window_start, literals.window_end
+    ):
+        return Intent(problem_code="unverified_time", problem=f"Confirm the requested event time. {TIME_HELP}")
+    for name in ("port", "switch", "neighbor"):
+        if draft.get(name) != getattr(literals, name):
+            return Intent(problem_code="ambiguous_selector", problem=f"Confirm the {name} selector. {SELECTOR_HELP}")
+    return Intent(**draft)
+
+
 # ---- response envelope ---------------------------------------------------------------------
 
 _ENUM_FAILURES = ("timeout", "endpoint_unreachable", "endpoint_error")
@@ -207,6 +203,9 @@ def execution_status(result: CorrelationResult) -> str:
         return "empty_result"
     if status == CorrelationStatus.STAGE_FAILED.value:
         code = result.failure.code if result.failure else ""
+        if code in ("query_generation_failed", "query_validation_failed", "correlation_catalog_unavailable",
+                    "correlation_metric_unavailable"):
+            return "not_executed"
         return code if code in _ENUM_FAILURES else "endpoint_error"
     return "success"      # needs_clarification / incomplete: the sources answered; the answer is not a single event
 
@@ -286,7 +285,8 @@ def timeout_response(trace: ExecutionTrace) -> dict:
                                   "failure": {"code": "timeout", "stage": stage, "message": message}}}
 
 
-def run(question: str, intent: Intent, settings: Settings, *, search_port: SearchPort | None = None,
+def run(intent: Intent, settings: Settings, *, generator: QueryGenerator,
+        search_port: SearchPort | None = None,
         metric_port: MetricPort | None = None, topology: TopologyFixture | None = None,
         trace: ExecutionTrace | None = None) -> dict:
     """Validate the deployment and run one correlation within a shared deadline."""
@@ -322,7 +322,7 @@ def run(question: str, intent: Intent, settings: Settings, *, search_port: Searc
     except EventCorrelationError as exc:
         return not_run_response("needs_input", f"The request could not be understood: {exc} {TIME_HELP}", exc.code)
     try:
-        result = correlate(search, metric, topology, request, trace=trace)
+        result = correlate(search, metric, topology, request, trace=trace, generator=generator)
         stage = next((s.stage for s in reversed(result.stages) if s.outcome != "not_run"), "configuration")
         trace.check(stage)
     except DeadlineExceeded:

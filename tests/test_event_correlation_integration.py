@@ -1,20 +1,18 @@
-"""Batch 6: routing, agent integration and end-to-end runs of the Slingshot LinkDown workflow.
-
-Real: the agent's `_run_async_impl`, routing/parsing, `service.run`, the correlation engine, the formatter and
-redaction. Faked: only the two data sources (the in-memory local adapters standing in for OpenSearch and
-Prometheus) and, for the regression tests, the Router/Generator (`run_pipeline`) and `executor.execute_contract`.
-No OpenSearch, Prometheus or simulator endpoint is contacted anywhere in this file.
-"""
+"""Exercise the real correlation pipeline and API with fixture model and source responses."""
 import asyncio
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
 
-from app import agent as agent_mod
+from app import agent as agent_mod, llm_client, pipeline
 from app.event_correlation import TopologyFixture
 from app.event_correlation import service
+from app.event_correlation.query_generation import QueryGenerator
 from app.event_correlation.search import strip_url_credentials
+from app.skill_index import SkillIndex
+from scripts.demo_event_correlation import fixture_route, fixture_source_query
 from tests.event_correlation_fixtures import MAPPING_ROW, METRIC_SAMPLE, adapter, event, job, metric_adapter
 
 Q = "Which jobs were affected by the Slingshot LinkDown at 2026-07-21T18:15:00Z?"
@@ -28,31 +26,16 @@ Q = "Which jobs were affected by the Slingshot LinkDown at 2026-07-21T18:15:00Z?
     "Investigate SLINGSHOT link-down event, port x1000c1r3j100p0",
     "what jobs were affected by slingshot linkdown events",
 ])
-def test_explicit_slingshot_linkdown_questions_are_routed(question):
-    assert service.parse_question(question) is not None
-
-
-@pytest.mark.parametrize("question", [
-    "Which switches have stopped sending heartbeats?",
-    "Show CPU usage for node nid033",
-    "Any LinkDown events today?",                      # LinkDown without Slingshot
-    "Is slingshot healthy?",                           # Slingshot without LinkDown
-    "Why is the link down on my router?",              # not Slingshot
-    "slingshots linkdowns",                            # not whole words
-    "",
-])
-def test_every_other_question_is_not_routed(question):
-    assert service.parse_question(question) is None
-
-
-def test_non_string_is_not_routed():
-    assert service.parse_question(None) is None
+def test_explicit_slingshot_linkdown_questions_are_routed(agent, question):
+    result = agent.ask(question)[0]["result"]
+    assert result["mode"] == service.MODE
+    assert agent.model_stages[0] == "router"
 
 
 def test_one_timestamp_is_an_exact_instant_and_two_are_an_inclusive_window():
-    one = service.parse_question(Q)
+    one = service.literal_constraints(Q)
     assert (one.window_start, one.window_end, one.problem_code) == ("2026-07-21T18:15:00Z",) * 2 + (None,)
-    two = service.parse_question("Investigate Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21T19:00:00Z")
+    two = service.literal_constraints("Investigate Slingshot LinkDown between 2026-07-21T18:00:00Z and 2026-07-21T19:00:00Z")
     assert (two.window_start, two.window_end) == ("2026-07-21T18:00:00Z", "2026-07-21T19:00:00Z")
 
 
@@ -65,7 +48,7 @@ def test_one_timestamp_is_an_exact_instant_and_two_are_an_inclusive_window():
     ("Investigate Slingshot LinkDown at 2026-13-45T25:61:00Z", "invalid_timestamp"),
 ])
 def test_a_missing_or_unusable_time_is_never_guessed(question, code):
-    intent = service.parse_question(question)
+    intent = service.literal_constraints(question)
     assert intent.problem_code == code and intent.window_start is None
     assert "ISO-8601 UTC" in intent.problem
 
@@ -96,7 +79,7 @@ MIXED = [
 
 @pytest.mark.parametrize("question", MIXED)
 def test_a_timestamp_like_token_that_is_not_supported_is_rejected_not_dropped(question):
-    intent = service.parse_question(question)
+    intent = service.literal_constraints(question)
     assert intent.problem_code == "unsupported_timestamp"
     assert intent.window_start is None and intent.window_end is None
     assert "no time zone is assumed" in intent.problem
@@ -112,14 +95,14 @@ def test_a_timestamp_like_token_that_is_not_supported_is_rejected_not_dropped(qu
      ("2026-07-21T18:00:00Z", "2026-07-21T18:00:00Z")),
 ])
 def test_supported_timestamps_still_parse_unchanged(question, expected):
-    i = service.parse_question(question)
+    i = service.literal_constraints(question)
     assert i.problem_code is None and (i.window_start, i.window_end) == expected
 
 
 @pytest.mark.parametrize("label", ["job", "Job", "job_id", "job-id", "job id", "jobid", "job_id:", "job_id=", "job #"])
 @pytest.mark.parametrize("number", ["1721585700", "1721585700123"])         # 10 and 13 digits
 def test_a_labelled_job_id_is_not_an_epoch_timestamp(label, number):
-    i = service.parse_question(f"Investigate Slingshot LinkDown at 2026-07-21T18:00:00Z for {label} {number}")
+    i = service.literal_constraints(f"Investigate Slingshot LinkDown at 2026-07-21T18:00:00Z for {label} {number}")
     assert i.problem_code is None and i.window_start == i.window_end == "2026-07-21T18:00:00Z"
 
 
@@ -127,7 +110,7 @@ def test_a_labelled_job_id_is_not_an_epoch_timestamp(label, number):
 def test_a_standalone_epoch_timestamp_is_still_rejected(number):
     for q in (f"Investigate Slingshot LinkDown at 2026-07-21T18:00:00Z and {number}", f"Investigate Slingshot LinkDown {number}",
               f"Investigate Slingshot LinkDown at 2026-07-21T18:00:00Z for job 38646 and {number}"):
-        assert service.parse_question(q).problem_code == "unsupported_timestamp", q
+        assert service.literal_constraints(q).problem_code == "unsupported_timestamp", q
 
 
 @pytest.mark.parametrize("question", [
@@ -141,7 +124,7 @@ def test_a_standalone_epoch_timestamp_is_still_rejected(number):
     "Investigate Slingshot LinkDown at 2026-07-21T18:00:00Z, job 38646 1721585700",            # label covers only the next token
 ])
 def test_a_job_label_does_not_excuse_other_timestamp_like_tokens(question):
-    assert service.parse_question(question).problem_code == "unsupported_timestamp"
+    assert service.literal_constraints(question).problem_code == "unsupported_timestamp"
 
 
 def test_labelled_job_ids_end_to_end_run_the_workflow(agent):
@@ -150,7 +133,7 @@ def test_labelled_job_ids_end_to_end_run_the_workflow(agent):
 
 
 def test_identifiers_with_digits_are_not_mistaken_for_timestamps():
-    i = service.parse_question("Investigate Slingshot LinkDown 2026-07-21T18:15:00Z port x1000c1r3j100p0 neighbor x1000c1s0b0n1h0 job 38646")
+    i = service.literal_constraints("Investigate Slingshot LinkDown 2026-07-21T18:15:00Z port x1000c1r3j100p0 neighbor x1000c1s0b0n1h0 job 38646")
     assert i.problem_code is None and i.port == "x1000c1r3j100p0"
 
 
@@ -174,9 +157,9 @@ def test_unusable_time_never_even_constructs_the_source_clients(monkeypatch, on)
 
 
 def test_port_and_neighbor_are_taken_only_when_labelled_and_look_like_identifiers():
-    i = service.parse_question(f"{Q} port x1000c1r3j100p0 neighbor: x1000c1s0b0n1h0")
+    i = service.literal_constraints(f"{Q} port x1000c1r3j100p0 neighbor: x1000c1s0b0n1h0")
     assert (i.port, i.neighbor) == ("x1000c1r3j100p0", "x1000c1s0b0n1h0")
-    j = service.parse_question("Investigate Slingshot LinkDown port state at 2026-07-21T18:15:00Z")
+    j = service.literal_constraints("Investigate Slingshot LinkDown port state at 2026-07-21T18:15:00Z")
     assert (j.port, j.neighbor) == (None, None)
 
 
@@ -201,14 +184,26 @@ class Agent:
     def __init__(self, monkeypatch, settings, docs=None, samples=None):
         self.settings = settings
         self.pipeline_questions, self.executed = [], []
+        self.model_stages = []
+        self.router_override = None
+        self.rewrite_query = None
         self.search = adapter([event(), job()] if docs is None else docs)
         self.metric = metric_adapter([METRIC_SAMPLE] if samples is None else samples)
         monkeypatch.setattr(agent_mod, "get_settings", lambda: self.settings)
-        monkeypatch.setattr(agent_mod.ObservabilityQueryBuilderAgent, "_get_skill_index_or_reload", lambda _s: None)
+        skills = SkillIndex.load(settings.skills_root, settings.catalog_path)
+        monkeypatch.setattr(agent_mod.ObservabilityQueryBuilderAgent, "_get_skill_index_or_reload", lambda _s: skills)
+        monkeypatch.setattr(llm_client, "call_llm_json", self.model)
         monkeypatch.setattr(service, "ClientSearchPort", lambda _settings, trace: service.TracedSearchAdapter(self.search, trace))
         monkeypatch.setattr(service, "PrometheusClientPort", lambda _settings, trace: service.TracedMetricAdapter(self.metric, trace))
 
         async def fake_pipeline(question, skill_index, settings, context=None, catalog=None):
+            output = context.routed_output if context else None
+            if settings.event_correlation_enabled and (
+                service.MODE in (output or {}) or not (
+                    settings.opensearch_result_cache_enabled or settings.opensearch_query_plan_cache_enabled
+                )
+            ) and not context.previous_question:
+                return await pipeline.run_pipeline(question, skill_index, settings, context=context, catalog=catalog)
             self.pipeline_questions.append(question)
             return {"status": "ambiguous_metric", "question": "which metric?"}
 
@@ -219,6 +214,30 @@ class Agent:
             return {"mode": "single", "execution": {"execution_status": "success"}}
 
         monkeypatch.setattr(agent_mod.executor, "execute_contract", fake_execute)
+
+    def model(self, prompt, system_instruction, **_kwargs):
+        if prompt.startswith("Stage: "):
+            stage = prompt.splitlines()[0].removeprefix("Stage: ")
+            self.model_stages.append(stage)
+            facts = json.loads(prompt.rsplit("\nValidated inputs:\n", 1)[1])
+            draft = fixture_source_query(stage, facts)
+            if self.rewrite_query:
+                draft = self.rewrite_query(stage, facts, draft, prompt)
+            return llm_client.LLMResponse("", draft)
+
+        self.model_stages.append("router")
+        question = prompt.rsplit("User question: ", 1)[-1].strip()
+        if self.router_override is not None:
+            route = self.router_override
+        elif service.REFERENCE in system_instruction and (
+            re.search(r"slingshot link[ -]?down", question, re.IGNORECASE)
+            and re.search(r"^(investigate|which jobs|what jobs)", question, re.IGNORECASE)
+            or question.startswith("Slingshot LinkDown on port")
+        ):
+            route = fixture_route(service.literal_constraints(question))
+        else:
+            route = {"matched_references": []}
+        return llm_client.LLMResponse("", route)
 
     def ask(self, question, state=None):
         ctx = SimpleNamespace(user_content=SimpleNamespace(parts=[SimpleNamespace(text=question)]),
@@ -244,18 +263,105 @@ def test_end_to_end_success_through_the_agent(agent):
     payload, _ = agent.ask(Q)
     r = payload["result"]
     assert payload["session_id"] is None and agent.pipeline_questions == [] and agent.executed == []
+    assert agent.model_stages == ["router", "event_query", "job_query", "metric_query"]
     assert (r["mode"], r["status"]) == ("event_correlation", "completed")
     assert r["execution"]["execution_status"] == "success" and "error" not in r["execution"]
     c = r["event_correlation"]
     assert c["status"] == "completed" and c["findings_presented"] is True
     assert c["assessment"]["text"].startswith("Potentially affected")
     assert c["jobs"][0]["identity"]["job_id"] == "38646" and c["metric"]["series"]
-    # Every generated query is reported with its true execution state, and each one was actually run.
     stages = [q["stage"] for q in r["execution"]["queries"]]
     assert len(stages) == len(c["generated_queries"]) == len(agent.search.searches) + len(agent.metric.queries)
     assert all(q["executed"] for q in r["execution"]["queries"])
     assert "Potentially affected; performance impact is not established." in r["text"]
-    # a one-shot answer: no clarification/proposal state is left behind
+
+
+def test_paraphrased_correlation_is_routed_before_generic_caches(agent, monkeypatch):
+    agent.router_override = fixture_route(service.Intent(AT, AT, port=PORT))
+
+    def unexpected_cache(*_args):
+        pytest.fail("a correlation should not read the generic cache")
+
+    monkeypatch.setattr(agent_mod.os_runtime, "lookup_cached_result", unexpected_cache)
+    monkeypatch.setattr(agent_mod.os_runtime, "lookup_cached_plan", unexpected_cache)
+    result, _ = agent.ask(f"When the Slingshot edge link on port {PORT} went down at {AT}, "
+                          "which Slurm jobs were running, and was the port congested?")
+    assert result["result"]["status"] == "completed"
+    assert agent.model_stages == ["router", "event_query", "job_query", "metric_query"]
+
+
+def test_router_cannot_drop_an_explicit_event_selector(agent):
+    agent.router_override = fixture_route(service.Intent(AT, AT))
+    result = agent.ask(f"Investigate Slingshot LinkDown on port {PORT} at {AT}")[0]["result"]
+    assert (result["status"], result["reason"]) == ("needs_clarification", "ambiguous_selector")
+    assert agent.search.mapping_requests == agent.search.searches == agent.metric.queries == []
+
+
+def test_an_ordinary_opensearch_query_can_still_hit_its_cache_after_routing(agent, monkeypatch):
+    agent.router_override = {"matched_references": [{
+        "reference_path": "references/opensearch-logs/controller-log.md", "data_source": "opensearch"}]}
+    cached = {"mode": "single", "status": "ok", "execution": {"execution_status": "success"}}
+    monkeypatch.setattr(agent_mod.os_runtime, "lookup_cached_result", lambda *_args: cached)
+
+    payload, _ = agent.ask("List controller logs from the last hour.")
+
+    assert payload["result"] == cached
+    assert agent.model_stages == ["router"] and agent.pipeline_questions == agent.executed == []
+
+
+def test_router_gate_stops_correlation_even_if_a_route_was_returned(agent):
+    agent.router_override = {
+        **fixture_route(service.Intent(AT, AT)),
+        "gate_stop": {"status": "out_of_scope_action", "requested_action": "restart the switch",
+                      "explanation": "Restarting the switch requires a write action."},
+    }
+    agent.ask(f"Investigate Slingshot LinkDown at {AT} and restart the switch.")
+    assert agent.executed[0]["status"] == "out_of_scope_action"
+    assert agent.search.mapping_requests == agent.search.searches == agent.metric.queries == []
+
+
+@pytest.mark.parametrize("bad_stage, expected_searches", [("event_query", 0), ("job_query", 1), ("metric_query", 2)])
+def test_invalid_model_queries_are_repaired_once_then_blocked(agent, bad_stage, expected_searches):
+    repair_prompts = []
+
+    def rewrite(stage, facts, draft, prompt):
+        if stage != bad_stage:
+            return draft
+        repair_prompts.append(prompt)
+        if stage == "event_query":
+            draft["query"]["query"]["bool"]["filter"].pop()
+        elif stage == "job_query":
+            end_field = facts["fields"]["range"]["end_time"]
+            draft["query"]["query"]["bool"]["filter"][-1] = {"range": {end_field: {"gte": facts["event_time"]}}}
+        else:
+            draft["query"] = draft["query"].replace(PORT, "other-port")
+        return draft
+
+    agent.rewrite_query = rewrite
+    result = agent.ask(f"Investigate Slingshot LinkDown on port {PORT} at {AT}")[0]["result"]
+    assert result["status"] == "stage_failed"
+    assert result["event_correlation"]["failure"]["code"] == "query_validation_failed"
+    assert result["event_correlation"]["failure"]["stage"] == bad_stage
+    assert not result["event_correlation"]["findings_presented"]
+    assert len(repair_prompts) == 2 and "Validator rejected" in repair_prompts[1]
+    assert len(agent.search.searches) == expected_searches and agent.metric.queries == []
+
+
+def test_repaired_query_executes_exactly_as_generated(agent):
+    accepted = []
+
+    def rewrite(stage, _facts, draft, prompt):
+        if stage == "event_query":
+            if "Validator rejected" not in prompt:
+                return {"query": {"bad": "body"}}
+            accepted.append(draft["query"])
+        return draft
+
+    agent.rewrite_query = rewrite
+    result = agent.ask(Q)[0]["result"]
+    assert result["status"] == "completed"
+    assert len(accepted) == 1
+    assert result["event_correlation"]["generated_queries"][0]["query"] == accepted[0] == agent.search.searches[0][1]
 
 
 def test_end_to_end_uses_independently_configured_cluster_and_source_samples(monkeypatch, on):
@@ -437,8 +543,8 @@ def api(monkeypatch, on):
 def test_api_selected_port_is_in_generated_and_executed_query(api, form):
     a, submit = api
     question = f"Investigate Slingshot LinkDown on {form} at {AT}, switch {SWITCH}"
-    assert service.parse_question(question).port == PORT
-    assert service.parse_question(question).switch == SWITCH
+    assert service.literal_constraints(question).port == PORT
+    assert service.literal_constraints(question).switch == SWITCH
     res = submit(question).json()["result"]
     assert res["status"] == "completed"
     expected = [{"term": {"Port": PORT}}, {"term": {"Switch": SWITCH}}]
@@ -491,7 +597,7 @@ def test_api_explicit_wrong_selector_cannot_return_the_fixture_event(api, questi
 def test_api_ambiguous_or_unsupported_selectors_never_query_sources(api, selectors):
     a, submit = api
     question = f"Investigate Slingshot LinkDown {selectors} at {AT}"
-    assert service.parse_question(question).problem_code == "ambiguous_selector"
+    assert service.literal_constraints(question).problem_code == "ambiguous_selector"
     result = submit(question).json()["result"]
     assert result["status"] == "needs_clarification"
     assert a.search.mapping_requests == a.search.searches == a.metric.queries == []
@@ -643,7 +749,9 @@ def test_prometheus_retry_trace_records_every_actual_attempt_and_hides_secrets(m
 
     monkeypatch.setattr(prometheus_client, "query_instant", query)
     trace = ExecutionTrace(3)
-    result = service.run(Q, service.parse_question(Q), settings, search_port=search, trace=trace)
+    generator = QueryGenerator(lambda stage, facts, _problem: fixture_source_query(
+        stage, json.loads(json.dumps(facts))))
+    result = service.run(service.literal_constraints(Q), settings, generator=generator, search_port=search, trace=trace)
     assert result["status"] == "completed"
     calls = result["execution"]["requests"]
     assert [(c["kind"], c["parameters"]["index"]) for c in calls if c["kind"] == "mapping_discovery"] == [

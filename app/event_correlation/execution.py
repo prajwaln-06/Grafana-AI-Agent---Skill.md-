@@ -29,6 +29,11 @@ class ExecutionTrace:
     def remaining(self) -> float:
         return max(0.0, self.deadline - monotonic())
 
+    @property
+    def active(self) -> bool:
+        with self._lock:
+            return bool(self._stages)
+
     def check(self, stage: str) -> None:
         with self._lock:
             if self._closed or self.remaining() <= 0:

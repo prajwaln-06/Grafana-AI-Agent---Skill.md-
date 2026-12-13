@@ -224,7 +224,7 @@ class Settings(GeminiTransportSettings):
 
     # --- Slingshot LinkDown correlation ---
     event_correlation_enabled: bool = Field(
-        default=False, description="Route explicit Slingshot LinkDown investigations to the dedicated workflow.")
+        default=False, description="Enable the Router and staged source-query generation for Slingshot LinkDown investigations.")
     event_correlation_cluster: str = Field(
         default="training-cluster", description="Requested correlation dataset scope.")
     event_correlation_opensearch_cluster: str = Field(

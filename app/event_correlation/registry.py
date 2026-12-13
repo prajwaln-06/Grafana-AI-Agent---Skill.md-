@@ -9,11 +9,16 @@ broke 26 existing tests. The families are queried only by this workflow.
 """
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 
+from app.catalog.loader import CatalogLoadError, load_catalog
+from app.catalog.schema import CatalogEntry, CatalogStatus
+from app.event_correlation.errors import EventCorrelationError
 from app.opensearch_catalog.registry import IndexRegistry, PatternEntry, RegistryError, load_registry
 
 EVENT_REGISTRY_PATH = Path(__file__).resolve().parent / "index_registry.json"
+METRIC_CATALOG_PATH = Path(__file__).with_name("metric_catalog.json")
 SKILLS_ROOT = Path(__file__).resolve().parents[2] / "skills"
 
 PORTSTATE_PATTERN_ID = "slingshot_portstate"
@@ -39,3 +44,17 @@ def require_pattern(registry: IndexRegistry, pattern_id: str) -> PatternEntry:
     if entry is None or not entry.enabled:
         raise RegistryError(f"pattern {pattern_id!r} is not an enabled event-correlation source")
     return entry
+
+
+@lru_cache(maxsize=1)
+def get_metric_entry(name: str, reference: str) -> CatalogEntry:
+    """The exercise metric is approved for correlation's source scope."""
+    try:
+        metric = load_catalog(METRIC_CATALOG_PATH).get(name)
+    except CatalogLoadError as exc:
+        raise EventCorrelationError("The correlation metric catalog could not be loaded.",
+                                    code="correlation_catalog_unavailable") from exc
+    if metric is None or metric.reference_path != reference or metric.status != CatalogStatus.APPROVED.value:
+        raise EventCorrelationError("The required metric is unavailable in the correlation catalog.",
+                                    code="correlation_metric_unavailable")
+    return metric

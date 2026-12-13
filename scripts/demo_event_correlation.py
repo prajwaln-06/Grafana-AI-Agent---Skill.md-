@@ -14,13 +14,55 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app import config  # noqa: E402
+from app import config, llm_client  # noqa: E402
 from app.event_correlation.local_adapter import LocalSearchAdapter  # noqa: E402
 from app.event_correlation.local_metric_adapter import LocalMetricAdapter  # noqa: E402
+from app.event_correlation.metric_query import escape_label_value  # noqa: E402
+from app.event_correlation import service  # noqa: E402
 from app.event_correlation.schema import SLINGSHOT_PORTSTATE, SLURM_JOBS, fields_for  # noqa: E402
 
 FIXTURES = ROOT / "docs" / "fixtures" / "event-correlation"
 AT = "2026-07-21T18:15:00Z"
+
+
+def fixture_source_query(stage: str, facts: dict) -> dict:
+    """Return a fixture model response so the demo can run without a Gemini account."""
+    if stage == "metric_query":
+        location = escape_label_value(facts["location"])
+        return {"query": f'{facts["metric"]}{{{facts["label"]}="{location}"}}[{facts["selector_window"]}]'}
+
+    fields = facts["fields"]
+    filters = [{"term": {fields["exact_match"][key]: value}} for key, value in facts["required_values"].items()]
+    dates = fields["range"]
+    if stage == "event_query":
+        sort = dates["EventTimestamp"]
+        filters.insert(0, {"range": {sort: {"gte": facts["window_start"], "lte": facts["window_end"]}}})
+    elif stage == "job_query":
+        sort = dates["start_time"]
+        filters.extend(({"range": {sort: {"lte": facts["event_time"]}}},
+                        {"range": {dates["end_time"]: {"gt": facts["event_time"]}}}))
+    else:
+        raise ValueError(f"Unexpected fixture stage {stage!r}")
+    return {"query": {"track_total_hits": True, "size": facts["size"], "_source": facts["projection"],
+                      "sort": [{sort: {"order": "asc"}}], "query": {"bool": {"filter": filters}}}}
+
+
+def fixture_route(intent: service.Intent) -> dict:
+    return {"matched_references": [{"reference_path": service.REFERENCE, "data_source": service.MODE}],
+            service.MODE: {key: getattr(intent, key) for key in ("window_start", "window_end", "port", "switch", "neighbor")}}
+
+
+def demo_model(prompt: str, **_kwargs):
+    if prompt.startswith("Stage: "):
+        stage = prompt.splitlines()[0].removeprefix("Stage: ")
+        response = fixture_source_query(stage, json.loads(prompt.rsplit("\nValidated inputs:\n", 1)[1]))
+    else:
+        question = prompt.rsplit("User question: ", 1)[-1]
+        # This stub is intended for the three documented demo questions only.
+        if not question.startswith("Investigate Slingshot LinkDown on port '") or not question.endswith(AT):
+            return llm_client.LLMResponse("", {"matched_references": []})
+        response = fixture_route(service.Intent(AT, AT, port=question.split("'", 2)[1]))
+    return llm_client.LLMResponse(json.dumps(response), response)
 
 
 def sources():
@@ -120,6 +162,7 @@ def main():
             event_correlation_prometheus_cluster="training-cluster",
             event_correlation_topology_path=str(FIXTURES / "topology.json"),
         )
+        llm_client.call_llm_json = demo_model
         from run_server import app
 
         if args.serve is not None:

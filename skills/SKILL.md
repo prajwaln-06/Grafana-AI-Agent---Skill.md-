@@ -144,6 +144,7 @@ remove, or change which reference that metric's requests route to.
 | Slingshot fabric health logs: switch or port faults, link errors, flapping or disabled ports, fabric health state (healthy vs critical), switch heartbeat documents, switches that stopped sending heartbeats, recurring port faults, unhealthy racks or chassis | opensearch | [references/opensearch-logs/fabric-health.md](references/opensearch-logs/fabric-health.md) |
 | Controller (syslog-style) logs: errors or messages per controller host or service, hmscd, hmpad, fabric-manager, I²C failures, LinkStatus Down messages (including ports down on a controller host alongside LinkStatus Down), logs excluding routine CRON noise, controller messages before and after an event, fewer switches available than expected | opensearch | [references/opensearch-logs/controller-log.md](references/opensearch-logs/controller-log.md) |
 | iLO / BMC event log (Redfish): BMC login and logout events, browser or IPMI access, event codes, event severity other than OK, unrepaired events and recommended actions, how long after creation BMC events were ingested | opensearch | [references/opensearch-logs/ilo-events.md](references/opensearch-logs/ilo-events.md) |
+| Investigate a Slingshot edge-link outage by linking a LinkDown event to Slurm jobs and same-port congestion evidence (Section 14, opt-in) | event_correlation | [references/event-correlation.md](references/event-correlation.md) |
 | OpenSearch DSL syntax: query shape, leaf/compound clauses, date math, aggregations | opensearch | [references/opensearch-fundamentals.md](references/opensearch-fundamentals.md) |
 | The shape of the post-validation execution/results block (only relevant after a query has been accepted, never during construction) | n/a | [references/execution-contract.md](references/execution-contract.md) |
 
@@ -1026,3 +1027,33 @@ re-route: if a dependent measurement's own construction attempt fails, this
 skill's routing table (§4) is not re-consulted for it mid-chain the way §5's
 Level-3 fallback might for an ordinary request — it resolves to
 `unsupported_metric` instead, per §13.4.
+
+## 14. Slingshot LinkDown Correlation (opt-in)
+
+Route a read-only Slingshot edge-link investigation to the
+[correlation reference](references/event-correlation.md) as one intent.
+The investigation can ask about jobs, port congestion, or both. Route a plain
+log listing or count as an ordinary OpenSearch request. Apply the usual gates
+for write actions and prompt injection.
+
+Copy one explicit ISO-8601 UTC time ending in `Z` into both event-window
+bounds, or copy the two ordered UTC bounds of an inclusive window. Accept one
+exact value per explicit port, switch, or neighbor selector. The application
+asks for clarification when it cannot establish the time or a selector.
+Keep the correlation route when an investigation needs those details.
+Treat jobs and telemetry for the selected link event as parts of the same
+investigation. List unrelated questions or unsupported extra constraints in
+`unresolved_topics` so the response accounts for them.
+
+The Generator receives one evidence stage at a time. The Validator checks its
+query against the registered index or catalog metric, live-resolved OpenSearch
+field paths, and the event or topology values already verified by the executor.
+The executor reads the sources and computes event selection, topology validity,
+job overlap, and sample evidence. A required stage failure stops the investigation.
+
+### Example questions
+
+- “When the Slingshot edge link went down at 2026-07-21T18:15:00Z, which Slurm jobs were running on the connected node, and was its port congested?”
+- “Investigate the LinkDown on Slingshot port `x1000c1r3j100p0` at 2026-07-21T18:15:00Z on switch `x1000c1r3b0`.”
+- “Correlate the Slingshot edge LinkDown between 2026-07-21T18:10:00Z and 2026-07-21T18:20:00Z for neighbor `x1000c1s0b0n1h0` with the jobs and port congestion.”
+- “Which jobs were active when the Slingshot edge link went down yesterday?” Ask for the UTC event timestamp or an inclusive UTC window.

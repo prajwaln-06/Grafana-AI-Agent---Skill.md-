@@ -11,6 +11,7 @@ from app.config import Settings
 from app.event_correlation.dataset import DatasetContext
 from app.event_correlation.errors import EventCorrelationError, InvalidRecordError
 from app.event_correlation.models import MetricEvidence, MetricSample, SlingshotEvent, StageFailure
+from app.event_correlation.query_generation import QueryGenerator
 from app.event_correlation.rules import (
     ELEVATED_THRESHOLD, METRIC_NAME, is_elevated, metric_window, metric_window_comparison,
 )
@@ -204,9 +205,16 @@ def _parse_matrix(data, dataset: DatasetContext) -> dict:
     return series
 
 
-def fetch_metric(port: MetricPort, dataset: DatasetContext, event: SlingshotEvent) -> MetricFetchResult:
+def fetch_metric(port: MetricPort, dataset: DatasetContext, event: SlingshotEvent, *,
+                 generator: QueryGenerator | None = None) -> MetricFetchResult:
     try:
         query = build_metric_query(dataset, event)
+        if generator is not None:
+            promql = generator.generate(STAGE, {
+                "metric": METRIC_NAME, "label": "location", "location": event.port,
+                "selector_window": SELECTOR_WINDOW,
+            }, {"query": query.promql})
+            query = replace(query, promql=promql)
     except EventCorrelationError as exc:
         return MetricFetchResult(failure=StageFailure(STAGE, exc.code, str(exc)))
 

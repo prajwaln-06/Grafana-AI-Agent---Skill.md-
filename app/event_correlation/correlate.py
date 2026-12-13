@@ -1,4 +1,4 @@
-"""Deterministic event-level correlation orchestration (skill 5, the engine).
+"""Event-level orchestration and deterministic evaluation of source evidence.
 
     select event -> resolve topology -> fetch jobs -> fetch metric -> assess
 
@@ -6,7 +6,7 @@ Each stage is the existing, separately tested function (`fetch_events` / `select
 `TopologyFixture.resolve`, `fetch_jobs`, `fetch_metric`); this module only sequences them,
 records what happened, and combines their evidence. It adds NO rule of its own: overlap,
 deduplication, window and threshold decisions stay in `rules.py`, `job_query.py` and
-`metric_query.py`, and nothing here is decided by a model.
+`metric_query.py`. Source stages accept independently validated Generator drafts.
 
 Outcomes (`CorrelationStatus`):
   COMPLETED            every stage ran; findings are populated (they may legitimately be empty)
@@ -33,6 +33,7 @@ from app.event_correlation.models import (
     CorrelationResult, CorrelationStatus, JobEvidence, MetricEvidence, SlingshotEvent, StageFailure, StageRecord,
     TopologyResolution, TopologyStatus,
 )
+from app.event_correlation.query_generation import QueryGenerator
 from app.event_correlation.rules import ELEVATED_THRESHOLD
 from app.event_correlation.search import SearchPort
 from app.event_correlation.timeutil import format_utc
@@ -135,6 +136,7 @@ class _Run:
 def correlate(search_port: SearchPort, metric_port: mq.MetricPort, topology: TopologyFixture,
               request: EventRequest, *, registry: IndexRegistry | None = None,
               trace: ExecutionTrace | None = None,
+              generator: QueryGenerator | None = None,
               max_job_documents: int = DEFAULT_MAX_JOB_DOCUMENTS) -> CorrelationResult:
     """Run the whole workflow for one request and return the structured result. Source problems never
     raise; they become STAGE_FAILED. Programming errors are not hidden."""
@@ -161,7 +163,7 @@ def correlate(search_port: SearchPort, metric_port: mq.MetricPort, topology: Top
     if trace is not None:
         trace.check(EVENT_STAGE)
     try:
-        fetched = fetch_events(search_port, request, registry=registry)
+        fetched = fetch_events(search_port, request, registry=registry, generator=generator)
     except (EventCorrelationError, RegistryError) as exc:
         return failed(StageFailure(EVENT_STAGE, getattr(exc, "code", "registry_error"), str(exc)), False)
     run.record_execution(EVENT_STAGE, fetched.execution)
@@ -207,7 +209,7 @@ def correlate(search_port: SearchPort, metric_port: mq.MetricPort, topology: Top
         trace.check(JOB_STAGE)
     try:
         job_result = fetch_jobs(search_port, dataset, event, resolution, registry=registry,
-                                max_documents=max_job_documents)
+                                max_documents=max_job_documents, generator=generator)
     except (EventCorrelationError, RegistryError) as exc:
         return failed(StageFailure(JOB_STAGE, getattr(exc, "code", "registry_error"), str(exc)), False,
                       event=event, topology=resolution, **common)
@@ -223,7 +225,7 @@ def correlate(search_port: SearchPort, metric_port: mq.MetricPort, topology: Top
     if trace is not None:
         trace.check(METRIC_STAGE)
     try:
-        metric_result = mq.fetch_metric(metric_port, dataset, event)
+        metric_result = mq.fetch_metric(metric_port, dataset, event, generator=generator)
     except EventCorrelationError as exc:
         return failed(StageFailure(METRIC_STAGE, exc.code, str(exc)), False, event=event, topology=resolution, **common)
     run.record_execution(METRIC_STAGE, metric_result.execution)

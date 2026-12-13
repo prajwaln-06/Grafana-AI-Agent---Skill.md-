@@ -13,9 +13,21 @@ the dedicated `event_correlation` workflow (`app/event_correlation/`).
 
 ## Scope
 
-This family is queried only by the event-correlation workflow, which builds its
-queries deterministically in Python. It is deliberately **not** listed in the
-SKILL.md routing table, so generic log questions are never routed here.
+This family is registered for LinkDown investigations through the
+[correlation skill](../event-correlation.md). Use the resolved field paths from
+mapping discovery and the exact literals supplied for this stage.
+
+## Event query generation
+
+Return an OpenSearch body with `track_total_hits: true`, the supplied `size`,
+`_source` set to the supplied `projection` in order, and
+`"sort": [{"<resolved EventTimestamp path>": {"order": "asc"}}]`. Use
+`"query": {"bool": {"filter": [...]}}`. Add one `term` clause for each
+supplied `required_values` entry using its resolved `exact_match` path.
+Add one `range` on the resolved `EventTimestamp` path with `gte: window_start`
+and `lte: window_end`, including when both bounds are equal. Use these clauses
+as the complete filter. The workflow checks matching documents, including
+event identity and timestamp, before it selects an event.
 
 The records carry no cluster field. Cluster scope is supplied as dataset
 metadata by the workflow, never inferred from or added to these documents.
