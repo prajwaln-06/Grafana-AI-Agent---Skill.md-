@@ -199,3 +199,24 @@ network.
 - Volume is deliberately light (about 1 doc/s total) versus your real ~300k controllerlog docs/day.
 - iLO `Id` / `EventNumber` are derived from the entry's timestamp, so they stay in order across restarts and
   between backfill and live data. Right at the backfill-to-live seam they can differ by a few (cosmetic).
+
+## Event correlation demo
+
+The correlation routes use the existing simulator controller, log generator,
+OpenSearch and Prometheus. Start the Compose stack with the OpenSearch overlay.
+Use `POST /correlation/runs` on the controller to schedule a new run and
+`GET /correlation/runs/{id}` to read its timestamps and expected identifiers.
+If the controller uses `SIM_API_KEY`, send it as the `X-API-Key` request header.
+
+The controller publishes Slingshot and Slurm intents to the normal log stream.
+The log generator writes `slingshot_portstate` and `slurm_jobs-*`. Prometheus
+scrapes `/correlation/metrics` every five seconds and assigns the sample times.
+The four ports expose readings of 100, 75, 80 and 50 during each run. Two ports
+share the primary LinkDown time so event ambiguity can be tested.
+
+The agent reads the same mappings from `GET /correlation/topology`. These
+explicit identities are configured in [config/topology.yaml](config/topology.yaml).
+The API reports `published` when the intents have been queued. The agent demo
+checks the indexed documents and stored samples before submitting questions.
+Each run gets a fresh ID and UTC times, so it can be repeated without clearing
+either backend.

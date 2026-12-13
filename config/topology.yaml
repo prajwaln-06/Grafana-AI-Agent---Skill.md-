@@ -72,3 +72,15 @@ switches:
   - x1000c7r7b0
   - x3000c0r21b0
   - x3001c0r42b0
+
+# Explicit Slurm identities for the fabric ports already declared above.
+correlation:
+  cluster: simulated
+  slurm_server: training-wlm
+  valid_from: "2025-01-01T00:00:00Z"
+  valid_until: "2100-01-01T00:00:00Z"
+  ports:
+    positive: {node: node-00, neighbor: x1000c4s0b0n0h0, node_geoname: x1000c4s0b0n0, slurm_node: nid033, congestion: 100}
+    threshold: {node: node-01, neighbor: x1000c6s0b0n0h0, node_geoname: x1000c6s0b0n0, slurm_node: nid034, congestion: 75}
+    above: {node: node-02, neighbor: x1000c4s0b0n1h0, node_geoname: x1000c4s0b0n1, slurm_node: nid035, congestion: 80}
+    below: {node: node-03, neighbor: x1000c2s0b0n0h0, node_geoname: x1000c2s0b0n0, slurm_node: nid036, congestion: 50}

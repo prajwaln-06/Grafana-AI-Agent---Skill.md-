@@ -12,3 +12,9 @@ scrape_configs:
         labels: {node_id: 'node-02', cluster: 'simulated'}
       - targets: ['node-03:9200']
         labels: {node_id: 'node-03', cluster: 'simulated'}
+
+  - job_name: 'simulated_link_correlation'
+    scrape_interval: 5s
+    metrics_path: /correlation/metrics
+    static_configs:
+      - targets: ['sim-controller:8000']

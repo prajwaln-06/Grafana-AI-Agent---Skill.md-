@@ -16,6 +16,7 @@ services:
       CHAOS_MEAN_INTERVAL_S: "${CHAOS_MEAN_INTERVAL_S:-600}"   # about one event per 10 min
       LOG_INTERVAL_S: "${LOG_INTERVAL_S:-30}"                  # how often an active event logs again
       SIM_API_KEY: "${SIM_API_KEY:-}"                          # set it -> POST/DELETE need X-API-Key
+    volumes: ["./config:/config:ro"]
     ports: ["8000:8000"]                                       # Swagger UI at http://localhost:8000/docs
 
   # ---- existing exporters: just point them at the controller -------------------

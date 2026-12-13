@@ -426,6 +426,12 @@ def render_entry(entry, ctx, intent, idt, n):
 
 
 def handle_intent(intent):
+    if intent["event_type"] == "correlation":
+        ts = intent["ts"]
+        doc = {**intent["record"], "@timestamp": iso_ms(ingest_ts(ts))}
+        index = "slingshot_portstate" if intent["phase"] == "portstate" else index_name("slurm_jobs", ts)
+        BULK.add(index, doc, det_id(intent, 0))
+        return
     idt = ident(intent["node"])
     ctx = build_ctx(intent, idt)
     entries = (CAT.get(intent["event_type"]) or {}).get(intent["phase"], [])
@@ -576,7 +582,18 @@ def _tmpl(patterns, props):
                              **props}}}}
 
 
+def _fields(keywords, dates):
+    return {name: {"type": "keyword"} for name in keywords.split()} | {
+        name: {"type": "date"} for name in dates.split()
+    }
+
+
 TEMPLATES = {
+    "sim-portstate": _tmpl(["slingshot_portstate"],
+                           _fields("Switch Port PortType Neighbor PortState", "EventTimestamp TimeStamp")),
+    "sim-slurm-jobs": _tmpl(["slurm_jobs-*"],
+                            _fields("server_name job_id job_name nodes_assigned geoname geolocation job_state exit_code",
+                                    "start_time end_time")),
     "sim-controllerlog": _tmpl(["controllerlog-*"], {}),
     "sim-log-iml": _tmpl(["log_iml-*"], {"Created": {"type": "date"}}),
     "sim-crayfabrichealth": _tmpl(
@@ -595,7 +612,8 @@ TEMPLATES = {
     ),
 }
 INDEX_PATTERNS = {"sim-controllerlog": "controllerlog-*", "sim-log-iml": "log_iml-*",
-                  "sim-crayfabrichealth": "slingshot_crayfabrichealth-*"}
+                  "sim-crayfabrichealth": "slingshot_crayfabrichealth-*",
+                  "sim-portstate": "slingshot_portstate", "sim-slurm-jobs": "slurm_jobs-*"}
 
 
 def wait_for_opensearch():
@@ -642,7 +660,7 @@ def setup_dashboards():
             log(f"dashboards index pattern {title} failed: {exc!r}")
 
 
-_IDX_RE = re.compile(r"^(controllerlog|log_iml|slingshot_crayfabrichealth)-(\d{4})\.(\d{2})\.(\d{2})$")
+_IDX_RE = re.compile(r"^(controllerlog|log_iml|slingshot_crayfabrichealth|slurm_jobs)-(\d{4})\.(\d{2})\.(\d{2})$")
 
 
 def retention_keep_from():

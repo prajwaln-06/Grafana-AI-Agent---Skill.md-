@@ -31,8 +31,10 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field
+
+from correlation import CorrelationRun, configured_ports
 
 # --------------------------------------------------------------------------
 # Config (env)
@@ -127,6 +129,7 @@ EVENTS: dict[str, Event] = {}
 LEDGER: dict[str, dict[int, dict]] = {}           # node -> gpu -> persistent counters
 INTENTS: deque = deque(maxlen=5000)
 _SEQ = 0
+CORRELATION_RUNS: dict[str, CorrelationRun] = {}
 
 
 def clamp(v, lo, hi):
@@ -146,9 +149,14 @@ def envelope(ev: Event, t: float) -> float:
     return 1.0
 
 
+def queue_intent(**fields):
+    global _SEQ
+    _SEQ += 1
+    INTENTS.append({"seq": _SEQ, "boot_id": BOOT_ID, **fields})
+
+
 def emit(ev: Event, phase: str, ts: float, **extra):
     """Queue a 'log intent'. The log generator turns these into documents."""
-    global _SEQ
     node = NODES.get(ev.node, {})
     if ev.gpu is not None:
         gpus = [ev.gpu]
@@ -157,13 +165,8 @@ def emit(ev: Event, phase: str, ts: float, **extra):
     else:
         gpus = [None]
     for g in gpus:
-        _SEQ += 1
-        INTENTS.append({
-            "seq": _SEQ, "boot_id": BOOT_ID, "ts": ts,
-            "event_id": ev.id, "event_type": ev.type, "phase": phase,
-            "node": ev.node, "gpu": g, "intensity": ev.intensity,
-            "params": ev.params, **extra,
-        })
+        queue_intent(ts=ts, event_id=ev.id, event_type=ev.type, phase=phase, node=ev.node,
+                     gpu=g, intensity=ev.intensity, params=ev.params, **extra)
 
 
 def ledger_for(node: str, gpu: int) -> dict:
@@ -231,6 +234,8 @@ def _ecc_progress(ev: Event, t: float):
 
 def engine_tick(t: float):
     with LOCK:
+        for run in CORRELATION_RUNS.values():
+            run.advance(t, queue_intent)
         for ev in list(EVENTS.values()):
             if ev.state == "scheduled" and t >= ev.start_ts:
                 ev.state = "active"
@@ -470,6 +475,45 @@ def reset():
         EVENTS.clear()
         LEDGER.clear()
         return {"status": "reset"}
+
+
+@app.post("/correlation/runs", status_code=201, dependencies=[Depends(require_key)])
+def start_correlation_run():
+    ports = configured_ports()
+    with LOCK:
+        if any(run.pending for run in CORRELATION_RUNS.values()):
+            raise HTTPException(409, "Wait for the current correlation run to publish its evidence.")
+        missing = sorted({port["node"] for port in ports.values()} - NODES.keys())
+        if missing:
+            raise HTTPException(503, f"Waiting for simulator exporters: {', '.join(missing)}")
+        run = CorrelationRun(time.time(), ports)
+        CORRELATION_RUNS[run.id] = run
+        if len(CORRELATION_RUNS) > 20:
+            del CORRELATION_RUNS[next(iter(CORRELATION_RUNS))]
+        return run.public()
+
+
+@app.get("/correlation/runs/{run_id}")
+def get_correlation_run(run_id: str):
+    with LOCK:
+        run = CORRELATION_RUNS.get(run_id)
+        if run is None:
+            raise HTTPException(404, "Unknown correlation run ID.")
+        return run.public()
+
+
+@app.get("/correlation/topology")
+def correlation_topology():
+    return [port["mapping"] for port in configured_ports().values()]
+
+
+@app.get("/correlation/metrics")
+def correlation_metrics():
+    with LOCK:
+        latest_id = next(reversed(CORRELATION_RUNS), None)
+        run = CORRELATION_RUNS.get(latest_id)
+        body = run.metrics(time.time()) if run else ""
+    return Response(content=body, media_type="text/plain; version=0.0.4")
 
 
 @app.get("/log-intents")
