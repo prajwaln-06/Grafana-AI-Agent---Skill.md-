@@ -2,7 +2,6 @@ function Show-Check {
     param(
         [ValidateSet('Summary', 'Route', 'Queries', 'Results', 'Full')]
         [string]$View = 'Summary',
-        [ValidateSet('event_query', 'topology_lookup', 'job_query', 'metric_query')]
         [string]$Stage
     )
 
@@ -14,6 +13,31 @@ function Show-Check {
 
     $result = $global:LastCheck.result
     $entries = if ($result.mode -eq 'multi') { $result.results } else { $result }
+    if ($entries | Where-Object intent_id) {
+        $steps = @($entries | Where-Object { $_.intent_id -and (-not $Stage -or $_.intent_id -eq $Stage) })
+        foreach ($step in $steps) {
+            $id = $step.intent_id
+            if ($View -in 'Summary', 'Route') {
+                $deps = if ($step.depends_on) { $step.depends_on -join ', ' } else { 'none' }
+                Write-Output "Route [$id]: $($step.data_source) | $($step.reference_used) | depends on $deps"
+                Write-Output "Ask [$id]: $($step.ask)"
+            }
+            if ($View -in 'Summary', 'Queries') {
+                $query = if ($step.query -is [string]) { $step.query } elseif ($step.query) {
+                    ConvertTo-Json -InputObject $step.query -Depth 100 -Compress
+                } else { 'none returned' }
+                Write-Output "Query [$id] (executed=$($step.executed)): $query"
+                if ($View -eq 'Summary') {
+                    Write-Output "Execution [$id]: $($step.execution_status) $($step.execution.endpoint)"
+                    if ($step.clarification) { Write-Output $step.clarification }
+                    if ($step.execution.hit_count) { Write-Output "Rows: $($step.execution.hit_count)" }
+                    if ($step.execution.series_count) { Write-Output "Series: $($step.execution.series_count)" }
+                }
+            }
+            if ($View -eq 'Results') { $step | ConvertTo-Json -Depth 100 }
+        }
+        return
+    }
     $correlation = $result.event_correlation
     $metricExecution = $correlation.executions | Where-Object { $_.stage -eq 'metric_query' } | Select-Object -First 1
 

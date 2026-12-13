@@ -40,7 +40,26 @@ Series are scoped to a fabric port. The simulator exposes `location`, `switch`, 
 
 ## Domain-Specific Guardrails
 
-For a question anchored at a UTC instant, bind the five-minute range to that instant. A threshold comparison retains the samples above 75 and preserves their values and series identities. Treat the inferred percent scale as provisional when presenting values.
+For event-timed congestion questions, an instant in the wording anchors the
+five-minute range even if the question says “at T”. Use `query_type: "range"`
+with `time_range.from` equal to `T-5m` and `time_range.to` equal to `T`. This
+metric-specific rule takes precedence over the ordinary choice of an instant
+query for a question phrased as a single time. For example, an event at
+`2026-12-13T13:00:34Z` uses:
+
+```json
+{
+  "query_type": "range",
+  "time_range": {"from": "2026-12-13T13:00:34Z-5m", "to": "2026-12-13T13:00:34Z", "step": "15s"}
+}
+```
+
+A threshold comparison retains the samples above 75 and preserves their values
+and series identities. Treat the inferred percent scale as provisional when
+presenting values.
+For a port-specific investigation, ask for the missing scope if the full port,
+its label, or the event time cannot be established. An unfiltered or current
+query cannot answer a port-specific historical question.
 
 ## Linking from other sources
 

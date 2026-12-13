@@ -90,8 +90,11 @@ def _fetch_series(base_url: str, metric_name: str, lookback: timedelta,
     requests made against Prometheus."""
     end = datetime.now(timezone.utc)
     start = end - lookback
+    return _request_series(base_url, {"match[]": metric_name, "start": start.timestamp(), "end": end.timestamp()}, timeout)
+
+
+def _request_series(base_url: str, params: dict, timeout: float) -> list[dict] | None:
     url = base_url.rstrip("/") + "/api/v1/series"
-    params = {"match[]": metric_name, "start": start.timestamp(), "end": end.timestamp()}
     try:
         resp = _get_session().get(url, params=params, timeout=timeout)
         resp.raise_for_status()
@@ -102,7 +105,8 @@ def _fetch_series(base_url: str, metric_name: str, lookback: timedelta,
     if body.get("status") != "success":
         return None
 
-    return body.get("data", [])
+    series = body.get("data", [])
+    return series if isinstance(series, list) else None
 
 
 def discover_label_details_for_metric(base_url: str, metric_name: str,
@@ -112,7 +116,18 @@ def discover_label_details_for_metric(base_url: str, metric_name: str,
     window, or None if discovery failed -- same failure semantics as
     `discover_labels_for_metric` (connection error, non-2xx, malformed
     response; distinct from a genuine, confirmed-empty result)."""
-    series = _fetch_series(base_url, metric_name, lookback, timeout)
+    return _series_details(_fetch_series(base_url, metric_name, lookback, timeout))
+
+
+def discover_retained_label_details(base_url: str, metric_name: str,
+                                    timeout: float = DEFAULT_TIMEOUT_SECONDS) -> LabelDetails | None:
+    """Discover an explicitly selected metric's labels across retained history."""
+    limit = MAX_VALUES_PER_LABEL + 1
+    series = _request_series(base_url, {"match[]": metric_name, "limit": limit}, timeout)
+    return _series_details(series, capped=series is not None and len(series) >= limit)
+
+
+def _series_details(series: list[dict] | None, *, capped: bool = False) -> LabelDetails | None:
     if series is None:
         return None
 
@@ -127,7 +142,7 @@ def discover_label_details_for_metric(base_url: str, metric_name: str,
     values: dict[str, list[str]] = {}
     truncated: set[str] = set()
     for k, vals in value_sets.items():
-        if len(vals) > MAX_VALUES_PER_LABEL:
+        if capped or len(vals) > MAX_VALUES_PER_LABEL:
             truncated.add(k)
         else:
             values[k] = sorted(vals)

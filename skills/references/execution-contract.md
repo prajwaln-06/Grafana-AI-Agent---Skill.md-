@@ -67,3 +67,13 @@ uses the OpenSearch DSL date bounds described in
 offsets as resolved UTC instants. For a registered active-at query,
 `resolved_time_range` reports the evaluated instant with `mode: "active_at"`,
 and `metadata.index_searched` reports the actual index target.
+
+## Multi-step reads
+
+Each routed lookup appears in `results` with `intent_id`, `ask`,
+`reference_used`, `data_source`, `depends_on`, and its generated `query`.
+`executed` is true when the backend returned a successful or empty result.
+Check `execution_status` for errors and for lookups that did not run. Rows,
+series, and buckets keep the ordinary shape under `execution`. The
+`interpretation` field contains the matched reference's Interpretation text
+when it has one. A clarification includes its candidate evidence when available.

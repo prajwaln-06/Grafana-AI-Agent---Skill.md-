@@ -494,7 +494,8 @@ async def _resolve_matched_group(question: str, matched: list[dict], panic_mode:
     in one call before generating any dependent intent."""
     # Context building does blocking HTTP (label discovery, OpenSearch mappings): keep it off the event loop.
     generator_context = await asyncio.to_thread(
-        _build_generator_context, matched, skill_index, settings, question=question, catalog=catalog)
+        _build_generator_context, matched, skill_index, settings, question=question, catalog=catalog,
+        retained_labels=not allow_reroute)
     opensearch_only = _is_opensearch_only(matched)
 
     os_ctx = generator_context.opensearch
@@ -1264,7 +1265,7 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
     ask = dep_matched.get("ask") or question
     generator_context = await asyncio.to_thread(
         _build_generator_context,
-        [dep_matched], skill_index, settings, question=ask, catalog=catalog,
+        [dep_matched], skill_index, settings, question=ask, catalog=catalog, retained_labels=bool(dep_matched.get("ask")),
     )
     if generator_context.reference_universe_mismatch:
         # No Level 3 for a single dependent intent -- Level 3 is a
@@ -1284,10 +1285,13 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
     candidate_scope = {m["name"] for m in generator_context.metric_metadata} or None
 
     async def generate(repair=None):
+        scope = _dependent_stage_scope_text(dep_matched)
+        if dep_matched.get("ask"):
+            scope += f"\nOriginal compound question, for this lookup's explicit context: {question}"
         return await _run_generator(
             ask, [dep_matched], panic_mode, generator_context, skill_index, settings, context,
             action_intent=action_intent, parent_context_text=parent_context_text,
-            stage_scope_text=_dependent_stage_scope_text(dep_matched), repair=repair,
+            stage_scope_text=scope, repair=repair,
         )
 
     raw_contract = await generate()
@@ -1422,6 +1426,26 @@ def _now_iso() -> str:
     return dt.isoformat().replace("+00:00", "Z")
 
 
+def _intent_result(intent: dict, result: dict, skill_index: SkillIndex) -> dict:
+    reference = intent["reference_path"]
+    text = skill_index.read_reference(reference)
+    interpretation = re.search(r"^## Interpretation[ \t]*\n(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
+    execution = result.get("execution") or {}
+    execution_status = execution.get("execution_status") or "not_executed"
+    return {
+        **{key: value for key, value in result.items() if key != "mode"},
+        "intent_id": intent["intent_id"],
+        "ask": intent["ask"],
+        "reference_used": reference,
+        "data_source": intent["data_source"],
+        "depends_on": intent.get("depends_on") or [],
+        "query": result.get("query"),
+        "executed": execution_status in ("success", "empty_result"),
+        "execution_status": execution_status,
+        "interpretation": interpretation.group(1) if interpretation else None,
+    }
+
+
 async def _run_intents(question: str, matched: list[dict], plan: DependencyPlan,
                        panic_mode: bool, action_intent: str, unresolved_topics: list[dict],
                        skill_index: SkillIndex, settings: Settings, context: PipelineContext,
@@ -1434,7 +1458,9 @@ async def _run_intents(question: str, matched: list[dict], plan: DependencyPlan,
     for root in plan.roots:
         root_id = root["intent_id"]
         scope = (f"Resolve only intent {root_id!r} using reference {root['reference_path']!r}. "
-                 "Return one result with mode 'single'.")
+                 "Apply the reference's specific time-window rules for this lookup. "
+                 "Return one result with mode 'single'. "
+                 f"\nOriginal compound question, for this lookup's explicit context: {question}")
         if root_id in parent_ids:
             scope += (" Another lookup needs evidence from this result. For document searches, return rows "
                       "with the linked fields and occurrence times, report the exact total, and allow several "
@@ -1467,7 +1493,7 @@ async def _run_intents(question: str, matched: list[dict], plan: DependencyPlan,
         if intent_id not in resolved:
             draft = drafts.get(intent_id) or {}
             resolved[intent_id] = {**draft, **_dependency_unresolved_entry(intent, "is waiting for clarification.")}
-    entries = [{k: v for k, v in resolved[intent["intent_id"]].items() if k != "mode"} for intent in matched]
+    entries = [_intent_result(intent, resolved[intent["intent_id"]], skill_index) for intent in matched]
     entries.extend(_unmapped_entry_for(topic) for topic in unresolved_topics)
     return {"mode": "multi", "results": entries, "synthesis": None, ALREADY_EXECUTED_MARKER: True}
 
@@ -2220,9 +2246,10 @@ class Level1Outcome:
 @os_timings.measure("context_ms")
 def _build_generator_context(matched: list[dict], skill_index: SkillIndex,
                               settings: Settings, question: str = "",
-                              catalog: Catalog | None = None) -> GeneratorContext:
+                              catalog: Catalog | None = None, *, retained_labels: bool = False) -> GeneratorContext:
     ctx = GeneratorContext()
     datasources: set[str] = set()
+    matched_metrics: set[str] = set()
 
     for m in matched:
         ref_path = m["reference_path"]
@@ -2238,7 +2265,11 @@ def _build_generator_context(matched: list[dict], skill_index: SkillIndex,
                 # The catalog is the sole metric-universe source. The
                 # compatibility lookup only supplies paths for legacy skill
                 # packages that still carry an overview table.
-                ctx.known_prometheus_metrics.update(skill_index.metric_directory(overview_path).keys())
+                directory = skill_index.metric_directory(overview_path)
+                ctx.known_prometheus_metrics.update(directory)
+                if retained_labels:
+                    paths = {item["reference_path"] for item in matched}
+                    matched_metrics.update(name for name, path in directory.items() if path in paths)
 
     # Load the correct *-fundamentals.md for every real datasource in play,
     # regardless of whether the router happened to route directly to it --
@@ -2264,6 +2295,10 @@ def _build_generator_context(matched: list[dict], skill_index: SkillIndex,
             settings.prometheus_url, sorted(ctx.known_prometheus_metrics),
             lookback=timedelta(hours=settings.label_discovery_lookback_hours),
         )
+        for metric_name in sorted(matched_metrics):
+            retained = label_discovery.discover_retained_label_details(settings.prometheus_url, metric_name)
+            if retained is not None and retained.keys:
+                label_details[metric_name] = retained
         # Project down to the two shapes the rest of the pipeline already
         # expects: labels_by_metric (keys-only, unchanged shape/consumers --
         # Principle 9's key check, the keys half of the prompt block) and

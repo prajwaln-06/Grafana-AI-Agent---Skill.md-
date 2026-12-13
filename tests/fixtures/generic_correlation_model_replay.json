@@ -1,0 +1,144 @@
+[
+  {
+    "gate_stop": null,
+    "matched_references": [
+      {
+        "intent_id": "intent_1",
+        "reference_path": "references/opensearch-logs/slingshot-portstate.md",
+        "data_source": "opensearch",
+        "ask": "When the Slingshot edge link on port x1000c4r1j24p1 went down at 2026-12-13T13:00:34Z, select the port-state transition event",
+        "depends_on": []
+      },
+      {
+        "intent_id": "intent_2",
+        "reference_path": "references/opensearch-logs/slurm-jobs.md",
+        "data_source": "opensearch",
+        "ask": "Which Slurm jobs were running on the connected node when the Slingshot edge link on port x1000c4r1j24p1 went down at 2026-12-13T13:00:34Z?",
+        "depends_on": [
+          "intent_1"
+        ]
+      },
+      {
+        "intent_id": "intent_3",
+        "reference_path": "references/slingshot/congestion.md",
+        "data_source": "prometheus",
+        "ask": "Was port x1000c4r1j24p1 congested when the Slingshot edge link went down at 2026-12-13T13:00:34Z?",
+        "depends_on": []
+      }
+    ],
+    "panic_mode": false,
+    "unresolved_topics": []
+  },
+  {
+    "mode": "single",
+    "status": "ok",
+    "data_source": "opensearch",
+    "pattern_id": "slingshot_portstate",
+    "reference_used": "references/opensearch-logs/slingshot-portstate.md",
+    "measurement_used": {
+      "type": "raw_metric",
+      "name": "Slingshot port-state transition event",
+      "source_metrics": []
+    },
+    "query": {
+      "size": 20,
+      "track_total_hits": true,
+      "query": {
+        "bool": {
+          "filter": [
+            {
+              "range": {
+                "EventTimestamp": {
+                  "gte": "2026-12-13T13:00:34Z",
+                  "lte": "2026-12-13T13:00:34Z"
+                }
+              }
+            },
+            {
+              "term": {
+                "PortType": "edge"
+              }
+            },
+            {
+              "term": {
+                "PortState": "LinkDown"
+              }
+            },
+            {
+              "term": {
+                "Port": "x1000c4r1j24p1"
+              }
+            }
+          ]
+        }
+      },
+      "sort": [
+        {
+          "EventTimestamp": "desc"
+        }
+      ]
+    },
+    "explanation": "Finds the Slingshot port-state transition event for edge link-down on port x1000c4r1j24p1 at the exact UTC instant 2026-12-13T13:00:34Z."
+  },
+  {
+    "mode": "single",
+    "status": "ok",
+    "reference_used": "references/slingshot/congestion.md",
+    "measurement_used": {
+      "type": "raw_metric",
+      "name": "congestion_rxcongestion_cassini_blockedpercentage",
+      "source_metrics": []
+    },
+    "data_source": "prometheus",
+    "query": "congestion_rxcongestion_cassini_blockedpercentage{location=\"x1000c4r1j24p1\"} > 75",
+    "query_type": "range",
+    "time_range": {
+      "from": "2026-12-13T13:00:34Z-5m",
+      "to": "2026-12-13T13:00:34Z",
+      "step": "15s"
+    },
+    "explanation": "Queried receive-congestion blocked percentage for port x1000c4r1j24p1 during the five-minute window preceding the link down event at 2026-12-13T13:00:34Z, applying the project rule threshold of > 75."
+  },
+  {
+    "mode": "single",
+    "status": "ok",
+    "data_source": "opensearch",
+    "pattern_id": "slurm_jobs",
+    "reference_used": "references/opensearch-logs/slurm-jobs.md",
+    "measurement_used": {
+      "type": "raw_metric",
+      "name": "Slurm jobs active at instant",
+      "source_metrics": []
+    },
+    "query": {
+      "size": 20,
+      "track_total_hits": true,
+      "query": {
+        "bool": {
+          "filter": [
+            {
+              "term": {
+                "geoname": "x1000c4s0b0n0"
+              }
+            },
+            {
+              "range": {
+                "start_time": {
+                  "lte": "2026-12-13T13:00:34Z"
+                }
+              }
+            },
+            {
+              "range": {
+                "end_time": {
+                  "gt": "2026-12-13T13:00:34Z"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "explanation": "Finds Slurm jobs active on node geoname x1000c4s0b0n0 at the exact UTC instant 2026-12-13T13:00:34Z when the port event occurred, using the active-at-time range exception."
+  }
+]
