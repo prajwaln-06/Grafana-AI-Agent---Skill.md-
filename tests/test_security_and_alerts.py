@@ -46,11 +46,11 @@ def test_cors_preflight_needs_no_key_and_origins_come_from_settings(monkeypatch,
         assert r.status_code == 200 and "access-control-allow-origin" in r.headers
 
 
-def test_opensearch_status_endpoint_reports_registry_limits_and_caches(monkeypatch, settings):
+def test_opensearch_status_endpoint_reports_registry_limits_and_caches(monkeypatch, settings, os_registry):
     with client_with(monkeypatch, settings, api_key=None) as c:
         body = c.get("/api/v1/opensearch/status").json()
     assert body["registry_valid"] is True
-    assert {p["pattern_id"] for p in body["patterns"]} == {"fabric_health", "controller_log", "ilo_events"}
+    assert {p["pattern_id"] for p in body["patterns"]} == {p.pattern_id for p in os_registry.patterns}
     assert all(isinstance(p["analyses"], list) for p in body["patterns"])
     assert body["limits"]["max_hits_size"] == settings.opensearch_max_hits_size
     assert isinstance(body["field_catalogs"], dict)          # nothing fetched: the endpoint never queries OpenSearch
@@ -72,7 +72,7 @@ def test_field_cache_snapshot_never_fetches(monkeypatch, settings):
     assert runtime.field_cache_snapshots() == {} and calls == []
 
 
-def test_startup_readiness_log_reports_a_broken_registry(monkeypatch, settings, tmp_path, caplog):
+def test_startup_readiness_log_reports_a_broken_registry(monkeypatch, settings, tmp_path, caplog, os_registry):
     bad = tmp_path / "bad.json"
     bad.write_text("{}")
     run_server._log_opensearch_readiness(settings.model_copy(update={"opensearch_registry_path": bad}))
@@ -81,7 +81,8 @@ def test_startup_readiness_log_reports_a_broken_registry(monkeypatch, settings, 
     import logging
     with caplog.at_level(logging.INFO, logger="run_server"):
         run_server._log_opensearch_readiness(settings)
-    assert "3 enabled index families" in caplog.text
+    names = [p.pattern_id for p in os_registry.enabled_patterns]
+    assert f"{len(names)} enabled index families ({', '.join(names)})" in caplog.text
 
 
 # ---------------- alert confirmation (HTTP endpoint) ----------------

@@ -143,6 +143,7 @@ class PatternEntry:
     # LABEL result buckets; never to widen what may be queried. Empty = none verified.
     event_codes: dict[str, dict] = field(default_factory=dict)
     routing_aliases: tuple[str, ...] = ()
+    identity_fields: tuple[str, ...] = ()
 
     @property
     def max_window_seconds(self) -> int:
@@ -485,6 +486,9 @@ def _build_entry(raw: dict, index: int, skills_root: Path | None) -> PatternEntr
     groupable = _str_list(raw, "groupable_fields", where, required=True)
     never_group = _str_list(raw, "never_group", where, required=False)
     projection = _str_list(raw, "output_projection", where, required=True)
+    identity_fields = _str_list(raw, "identity_fields", where, required=False)
+    if len(set(identity_fields)) != len(identity_fields) or not set(identity_fields) <= set(projection):
+        _fail(where, "identity_fields must be distinct fields in output_projection")
     display_time = _str_list(raw, "display_time_fields", where, required=False)
     caveats = _str_list(raw, "known_caveats", where, required=False)
     routing_aliases = tuple(s.casefold() for s in _str_list(raw, "routing_aliases", where, required=False))
@@ -554,6 +558,7 @@ def _build_entry(raw: dict, index: int, skills_root: Path | None) -> PatternEntr
                                  set(projection), set(display_time)),
         event_codes=_build_event_codes(raw.get("event_codes"), where, roles),
         routing_aliases=routing_aliases,
+        identity_fields=tuple(identity_fields),
     )
 
 

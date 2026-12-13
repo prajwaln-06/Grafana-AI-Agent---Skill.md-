@@ -25,21 +25,25 @@ def registry():
 # ---- the shipped registry ---------------------------------------------------------
 
 
-def test_shipped_registry_represents_the_three_families(registry):
+def test_shipped_registry_includes_the_documented_families(registry):
     got = {p.pattern_id: p.index_pattern for p in registry.patterns}
-    assert got == {
+    expected = {
         "fabric_health": "slingshot_crayfabrichealth-*",
         "controller_log": "controllerlog-*",
         "ilo_events": "log_iml-*",
+        "slingshot_portstate": "slingshot_portstate",
+        "slurm_jobs": "slurm_jobs-*",
     }
-    assert all(p.enabled for p in registry.patterns)
+    assert expected.items() <= got.items()
+    assert all(registry.get(pattern).enabled for pattern in expected)
 
 
-def test_every_family_filters_on_ingest_time_and_keeps_event_time_display_only(registry):
+def test_family_time_fields_are_queryable_and_separate_from_display_only_fields(registry):
     for p in registry.patterns:
-        assert p.time_field == "@timestamp"
-        assert p.display_time_fields, p.pattern_id
+        assert p.time_field in p.queryable_fields
         assert not set(p.display_time_fields) & p.queryable_fields
+    assert registry.get("slingshot_portstate").time_field == "EventTimestamp"
+    assert registry.get("slurm_jobs").time_field == "start_time"
 
 
 def test_text_fields_are_never_groupable(registry):
@@ -131,11 +135,14 @@ def test_allow_list_rejects_non_strings(registry):
 
 def test_disabled_pattern_is_not_queryable(tmp_path):
     data = json.loads(DEFAULT_REGISTRY_PATH.read_text())
-    data["patterns"][1]["enabled"] = False
+    entry = next(entry for entry in data["patterns"] if entry["pattern_id"] == "controller_log")
+    entry["enabled"] = False
     p = tmp_path / "r.json"
     p.write_text(json.dumps(data))
     reg = load_registry(p, skills_root=SKILLS_ROOT)
-    assert [e.pattern_id for e in reg.enabled_patterns] == ["fabric_health", "ilo_events"]
+    assert {e.pattern_id for e in reg.enabled_patterns} == {
+        entry["pattern_id"] for entry in data["patterns"] if entry["enabled"]
+    }
     assert not reg.is_allowed_index("controllerlog-*")
     assert reg.patterns_for_reference("references/opensearch-logs/controller-log.md") == ()
     with pytest.raises(KeyError):

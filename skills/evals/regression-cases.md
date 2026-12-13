@@ -712,3 +712,11 @@ Run the [simulator demo](../../docs/CORRELATION_DEMO_TEST.md) to generate the ex
 | Investigate an absent port at the event time. | `no_event`. The workflow stops after the event search. |
 | Investigate yesterday's Slingshot edge LinkDown and check the jobs. | `needs_input`. Ask for an explicit UTC event time before querying a datasource. |
 | List controller LinkStatus Down logs from the last hour. | Ordinary OpenSearch routing. |
+
+## OpenSearch port-state events and job records
+
+| Case | Expected |
+| --- | --- |
+| List Slingshot edge port LinkDown events on one port over the past hour. | Route to the port-state reference. Filter on event occurrence time and the exact edge and LinkDown values. |
+| Which jobs started on the named server in the past hour? | Route to the job reference. Filter on the server and job start time. Present one row for each job identity. |
+| List scheduler logs from an index outside the registry. | `unmapped` unless a registered source independently covers the request. |

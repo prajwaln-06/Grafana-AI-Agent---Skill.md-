@@ -65,6 +65,20 @@ def test_hit_cap_truncation_is_reported(os_registry):
     assert r.truncated and r.original_count == 5 and len(r.hits) == 2
 
 
+def test_registered_identity_deduplicates_results_without_changing_document_totals(os_registry):
+    def record(server, job_id, node):
+        return {"_source": {"server_name": server, "job_id": job_id, "geoname": node}}
+
+    documents = [record("a", 1, "n1"), record("a", 1, "n2"), record("b", 1, "n1"),
+                 record("b", None, "n2"), record("b", None, "n3")]
+    result = norm(os_registry, "slurm_jobs", resp(documents, total=5))
+    assert [hit.fields["geoname"] for hit in result.hits] == ["n1", "n1", "n2", "n3"]
+    assert result.total_hits == 5
+    assert result.metadata["rows"] == {
+        "returned": 4, "matched": 5, "matched_exact": True, "more_available": False, "duplicate_rows": 1,
+    }
+
+
 def test_observed_range_comes_from_returned_rows_and_says_so(os_registry):
     m = norm(os_registry, "controller_log", resp([ctl(1), ctl(3)], total=2)).metadata
     assert m["observed_range"]["earliest"] == "2026-10-28T10:01:00Z"

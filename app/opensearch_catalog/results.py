@@ -217,8 +217,19 @@ def _hits(raw, entry: PatternEntry, policy, stats, max_hits, total, relation, me
     sev_paths = entry.role_paths("severity") or entry.role_paths("health_state")
     text_paths = entry.role_paths("text")
     rows: list[Hit] = []
-    for h in raw_hits[:max_hits]:
+    scanned = raw_hits[:max_hits]
+    seen = set()
+    duplicates = 0
+    for h in scanned:
         src = h.get("_source") or {}
+        if entry.identity_fields:
+            values = tuple(_lookup(src, field) for field in entry.identity_fields)
+            if all(type(value) in (str, int, float, bool) and value != "" for value in values):
+                identity = tuple((type(value), value) for value in values)
+                if identity in seen:
+                    duplicates += 1
+                    continue
+                seen.add(identity)
         flds = {}
         for path in entry.output_projection:
             value = _lookup(src, path)
@@ -237,9 +248,11 @@ def _hits(raw, entry: PatternEntry, policy, stats, max_hits, total, relation, me
     meta["count"] = {"value": total, "relation": relation, "exact": relation == "eq"}
     # more_available is None (unknown) when the response carried no total.
     meta["rows"] = {"returned": len(rows), "matched": total, "matched_exact": relation == "eq",
-                    "more_available": (total > len(rows)) if total is not None else None}
+                    "more_available": (total > len(scanned)) if total is not None else None}
+    if entry.identity_fields:
+        meta["rows"]["duplicate_rows"] = duplicates
     meta["observed_range"] = {"earliest": stamps[0], "latest": stamps[-1],
-                              "basis": "earliest and latest @timestamp among the returned rows only; NOT the full range of data available in OpenSearch and NOT the query window"} if stamps else None
+                              "basis": f"earliest and latest {entry.time_field} among the returned rows only; NOT the full range of data available in OpenSearch and NOT the query window"} if stamps else None
     return NormalizedResult(result_type="hits", hits=rows, total_hits=total, truncated=truncated,
                             original_count=len(raw_hits) if truncated else None)
 

@@ -1,0 +1,32 @@
+{
+  "slingshot_portstate": {
+    "mappings": {
+      "properties": {
+        "Switch": {
+          "type": "keyword"
+        },
+        "Port": {
+          "type": "keyword"
+        },
+        "PortType": {
+          "type": "keyword"
+        },
+        "Neighbor": {
+          "type": "keyword"
+        },
+        "PortState": {
+          "type": "keyword"
+        },
+        "EventTimestamp": {
+          "type": "date"
+        },
+        "TimeStamp": {
+          "type": "date"
+        },
+        "@timestamp": {
+          "type": "date"
+        }
+      }
+    }
+  }
+}

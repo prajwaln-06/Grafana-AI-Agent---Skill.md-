@@ -3,7 +3,7 @@
 
 The Router is an LLM, so these tests do not (and cannot) assert which
 reference it would pick for a free-text question. What is deterministic, and
-what is checked here: the routing table exposes the three index families with
+what is checked here: the routing table exposes the registered index families with
 the right data source, every linked file exists, the pipeline loads the right
 reference/overview/fundamentals text for a chosen reference, and the existing
 Prometheus routing is untouched.
@@ -19,6 +19,8 @@ FAMILY_REFERENCES = {
     "fabric_health": "references/opensearch-logs/fabric-health.md",
     "controller_log": "references/opensearch-logs/controller-log.md",
     "ilo_events": "references/opensearch-logs/ilo-events.md",
+    "slingshot_portstate": "references/opensearch-logs/slingshot-portstate.md",
+    "slurm_jobs": "references/opensearch-logs/slurm-jobs.md",
 }
 OVERVIEW = "references/opensearch-logs/overview.md"
 
@@ -46,10 +48,11 @@ def test_routing_table_has_a_row_per_opensearch_family_and_overview(skill_index)
         assert row.pending is False
 
 
-def test_every_opensearch_row_points_at_a_file_that_exists(skill_index, skills_root):
+def test_every_opensearch_row_points_at_a_file_that_exists(skill_index, skills_root, os_registry):
     rows = [r for r in skill_index.routing_rows if "opensearch" in r.data_sources]
-    # overview + three families + fundamentals
-    assert len(rows) == 5
+    expected = {entry.domain_reference for entry in os_registry.enabled_patterns}
+    expected |= {OVERVIEW, "references/opensearch-fundamentals.md"}
+    assert sorted(row.reference_path for row in rows) == sorted(expected)
     for row in rows:
         assert (skills_root / row.reference_path).is_file(), row.reference_path
 

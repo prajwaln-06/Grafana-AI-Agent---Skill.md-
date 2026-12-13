@@ -538,7 +538,7 @@ def test_registry_reload_picks_up_an_edit_and_reports_a_broken_one(settings, tmp
     # still cached until the reload
     assert "ilo_events" in [p.pattern_id for p in runtime.get_registry(settings).enabled_patterns]
     status = runtime.reload_registry_status(settings)
-    assert status == {"loaded": True, "patterns": ["controller_log", "fabric_health"]}
+    assert status == {"loaded": True, "patterns": sorted(p["pattern_id"] for p in pats if p["enabled"])}
 
     path.write_text("{ not json", encoding="utf-8")
     status = runtime.reload_registry_status(settings)
@@ -557,12 +557,12 @@ def test_admin_reload_endpoint_reports_the_registry(monkeypatch, settings):
     monkeypatch.setattr("run_server.get_settings", lambda: settings)
     monkeypatch.setattr("app.agent.get_settings", lambda: settings)
     planned = []
+    expected = sorted(p.pattern_id for p in runtime.get_registry(settings).enabled_patterns)
     monkeypatch.setattr(runtime.get_field_cache(settings), "prewarm", lambda entries: planned.append(
         sorted(entry.pattern_id for entry in entries)))
     with patch.object(runtime, "reset_registry", wraps=runtime.reset_registry) as spy, TestClient(app) as client:
-        assert planned == [["controller_log", "fabric_health", "ilo_events"]]
+        assert planned == [expected]
         r = client.post("/api/v1/admin/reload-skill")
     assert r.status_code == 200 and spy.called
-    assert r.json()["opensearch_registry"] == {"loaded": True,
-                                               "patterns": ["controller_log", "fabric_health", "ilo_events"]}
+    assert r.json()["opensearch_registry"] == {"loaded": True, "patterns": expected}
     assert len(planned) == 2 and planned[0] == planned[1]

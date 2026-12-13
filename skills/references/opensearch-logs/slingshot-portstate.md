@@ -1,32 +1,74 @@
-Defines the Slingshot port-state index (`pattern_id: slingshot_portstate`) used by
-the dedicated `event_correlation` workflow (`app/event_correlation/`).
+Defines the Slingshot port-state index family (`pattern_id: slingshot_portstate`)
+and the event fields used to search it.
 
 ## Quick Facts
 
-- **Parent domain:** opensearch-logs ([overview.md](overview.md))
-- **`pattern_id`:** `slingshot_portstate` (index `slingshot_portstate`, resolved by the registry)
-- **Event time:** `EventTimestamp` (registered as the time field). `@timestamp` is
-  ingest time and is never used as the event time here.
-- **Fields:** `Switch`, `Port`, `PortType`, `Neighbor`, `PortState`,
-  `EventTimestamp`, `TimeStamp` (display only), `@timestamp` (display only)
-- **Selected events:** `PortType` = `edge` and `PortState` = `LinkDown`
+- **Parent domain** [OpenSearch logs](overview.md)
+- **Pattern ID** `slingshot_portstate`
+- **Covers** Port-state events with switch, port, and neighbor identifiers.
+- **Time field** `EventTimestamp` records event occurrence. `@timestamp` records ingestion.
 
-## Scope
+## Routing Triggers
 
-This family is registered for LinkDown investigations through the
-[correlation skill](../event-correlation.md). Use the resolved field paths from
-mapping discovery and the exact literals supplied for this stage.
+Use this reference for timestamped port transitions, including when an edge port
+went down or which port-state records match a port, switch, or neighbor.
+Controller service messages belong in [controller logs](controller-log.md).
+Fabric fault and heartbeat documents belong in [fabric health](fabric-health.md).
+Time-series measurements belong in the metric reference for that measurement.
 
-## Event query generation
+## Field Roles
 
-Use `track_total_hits: true`, the supplied hit limit, and the fields in the
-supplied source projection. Sort by the resolved `EventTimestamp` path. Use
-`"query": {"bool": {"filter": [...]}}`. Add one `term` clause for each
-supplied `required_values` entry using its resolved `exact_match` path.
-Add one `range` on the resolved `EventTimestamp` path with `gte: window_start`
-and `lte: window_end`, including when both bounds are equal. Use these clauses
-as the complete filter. The workflow checks matching documents, including
-event identity and timestamp, before it selects an event.
+The paths illustrate registry bindings. Use the field paths confirmed by the live mapping.
 
-The records carry no cluster field. Cluster scope is supplied as dataset
-metadata by the workflow, never inferred from or added to these documents.
+| Role | Meaning | Illustrative path |
+|---|---|---|
+| Event time | When the transition occurred | `EventTimestamp` |
+| Ingestion time | When the event was ingested | `@timestamp` |
+| Source timestamp | Additional source timestamp for display | `TimeStamp` |
+| `entity_switch` | Reporting switch | `Switch` |
+| `entity_port` | Full port identifier | `Port` |
+| `entity_neighbor` | Connected fabric neighbor | `Neighbor` |
+| `port_type` | Port category | `PortType` |
+| `port_state` | Stored transition state | `PortState` |
+
+## Document Kinds
+
+Each document describes a port-state transition. For an edge link-down
+request, use the exact source values `PortType = edge` and `PortState = LinkDown`.
+Use a port's full identifier when the question supplies it.
+
+## Query Intent Patterns
+
+| Intent | Query shape |
+|---|---|
+| Find edge-link-down events in a window | Request rows and put the UTC window on `EventTimestamp`. Add exact terms for `PortType = edge`, `PortState = LinkDown`, and any requested port, switch, or neighbor. |
+| Find an edge-link-down event at instant T | Use inclusive lower and upper `EventTimestamp` bounds equal to T, with the same exact terms. This shape requires shared exact-instant validation. |
+| Count matching event documents | Use the same filters with `size: 0` and exact hit counting. Report the number of documents. |
+
+## Severity and Error Definition
+
+`PortState` describes the recorded transition. Apply the requested stored
+state directly. Use other evidence to assess the operational consequences.
+
+## Known Data Caveats
+
+Ingestion may occur after the transition. Use the occurrence timestamp for
+event selection, and display ingestion time only when relevant.
+
+## Safe Projection
+
+Return the registered timestamps and switch, port, neighbor, port category,
+and state fields. The live mapping supplies the field paths.
+
+## Query Examples
+
+A request for an edge link-down on full port `x1000c1r3j100p0` at UTC time T
+uses the three exact terms above and `EventTimestamp` bounds `gte: T` and
+`lte: T`. This is a specification example for the shared workflow.
+
+## Interpretation
+
+A matching row establishes that the source recorded a transition for that
+port at its occurrence time. Use additional evidence to establish causes or
+effects on workload performance. When several distinct events match an
+investigation that needs one event, ask which event the user means.

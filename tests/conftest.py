@@ -77,6 +77,8 @@ _OS_FIXTURE_BY_INDEX = {
     "slingshot_crayfabrichealth-*": "mapping_fabric_health.json",
     "controllerlog-*": "mapping_controller_log.json",
     "log_iml-*": "mapping_ilo_events.json",
+    "slingshot_portstate": "mapping_portstate.json",
+    "slurm_jobs-*": "mapping_job_records.json",
 }
 
 

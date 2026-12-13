@@ -1,12 +1,4 @@
-"""Registry of the two index families used by the event-correlation workflow.
-
-It uses the existing OpenSearch registry architecture unchanged (same JSON
-schema, same `load_registry` validation, same `PatternEntry` type) but lives in
-its own file. Adding these families to the shared `index_registry.json` was tried
-and rejected: it changed existing generic behaviour (for example the plan cache
-then treats entity-free fabric questions as ambiguous between more patterns) and
-broke 26 existing tests. The families are queried only by this workflow.
-"""
+"""Compatibility view of the shared registry for the legacy workflow."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -16,9 +8,9 @@ from app.catalog.loader import CatalogLoadError, load_catalog
 from app.catalog.schema import CatalogEntry, CatalogStatus
 from app.event_correlation.errors import EventCorrelationError
 from app.event_correlation.rules import METRIC_NAME
-from app.opensearch_catalog.registry import IndexRegistry, PatternEntry, RegistryError, load_registry
+from app.opensearch_catalog.registry import DEFAULT_REGISTRY_PATH, IndexRegistry, PatternEntry, RegistryError, load_registry
 
-EVENT_REGISTRY_PATH = Path(__file__).resolve().parent / "index_registry.json"
+EVENT_REGISTRY_PATH = DEFAULT_REGISTRY_PATH
 METRIC_CATALOG_PATH = Path(__file__).with_name("metric_catalog.json")
 SKILLS_ROOT = Path(__file__).resolve().parents[2] / "skills"
 

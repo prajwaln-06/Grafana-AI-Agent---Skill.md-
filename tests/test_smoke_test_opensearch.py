@@ -128,7 +128,7 @@ def _raw(hits, total=None):
             "hits": {"total": {"value": total if total is not None else len(hits), "relation": "eq"}, "hits": hits}}
 
 
-def _hit(entry, *, literal_dotted=False, drop=(), secret=True):
+def _hit(entry, *, literal_dotted=False, drop=(), secret=True, identity=None):
     """A synthetic _source shaped like the server's filtered response for the family's projection."""
     src = {}
     for path in entry.output_projection:
@@ -137,6 +137,8 @@ def _hit(entry, *, literal_dotted=False, drop=(), secret=True):
         val = "2026-11-01T00:00:00.000Z" if path in (entry.time_field, "Created") else (
             "SECRET-BODY-TEXT user alice.admin from 10.1.2.3" if secret and path in ("Body", "Message", "fields.Value")
             else "x")
+        if identity is not None and entry.identity_fields and path == entry.identity_fields[-1]:
+            val = str(identity)
         if literal_dotted:
             src[path] = val
         else:
@@ -254,7 +256,8 @@ def _main_with_cluster(smoke, monkeypatch, os_registry, patterns_hits, argv, map
     from app import config
     fixtures = Path(__file__).parent / "fixtures" / "opensearch"
     by_index = {"slingshot_crayfabrichealth-*": "mapping_fabric_health.json", "controllerlog-*": "mapping_controller_log.json",
-                "log_iml-*": "mapping_ilo_events.json"}
+                "log_iml-*": "mapping_ilo_events.json", "slingshot_portstate": "mapping_portstate.json",
+                "slurm_jobs-*": "mapping_job_records.json"}
     runtime.reset()
     monkeypatch.setenv("GEMINI_API_KEY", "x")
     monkeypatch.setenv("OPENSEARCH_URL", "http://localhost:9600")
@@ -266,7 +269,8 @@ def _main_with_cluster(smoke, monkeypatch, os_registry, patterns_hits, argv, map
         if body.get("size") == 0:
             return opensearch_client.ExecutionOutcome(status="success", raw_body=_raw([], total=7))
         e = next(p for p in os_registry.enabled_patterns if p.index_pattern == index_pattern)
-        return opensearch_client.ExecutionOutcome(status="success", raw_body=_raw([_hit(e) for _ in range(patterns_hits)]))
+        return opensearch_client.ExecutionOutcome(status="success", raw_body=_raw(
+            [_hit(e, identity=i) for i in range(patterns_hits)]))
     return fake_search
 
 
@@ -281,6 +285,8 @@ def test_main_rows_end_to_end_prints_names_and_counts_only(smoke, monkeypatch, c
     out = capsys.readouterr().out
     assert code == 0, out
     assert "Bounded row retrieval" in out and "Resource.host.name: present in 2 of 2 rows" in out
+    for entry in os_registry.enabled_patterns:
+        assert f"[{entry.pattern_id}] ok=True rows=2" in out
     for s in _SECRETS:
         assert s not in out
     assert "Bounded count queries" not in out      # --queries is independent of --rows
@@ -304,7 +310,7 @@ def test_main_queries_behaviour_is_unchanged_and_runs_no_rows(smoke, monkeypatch
     from app import config
     seen = []
     def spy(*a, **k):
-        r = fake(*a, **k); seen.append(a[2].get("size")); return r
+        r = fake(*a, **k); seen.append((a[1], a[2].get("size"))); return r
     try:
         with patch.object(opensearch_client, "search", side_effect=spy):
             code = smoke.main(["--queries"])
@@ -312,7 +318,7 @@ def test_main_queries_behaviour_is_unchanged_and_runs_no_rows(smoke, monkeypatch
         runtime.reset(); _clear_settings_cache()
     out = capsys.readouterr().out
     assert code == 0 and "Bounded count queries" in out and "Bounded row retrieval" not in out
-    assert seen and set(seen) == {0}
+    assert sorted(seen) == sorted((entry.index_pattern, 0) for entry in os_registry.enabled_patterns)
 
 
 def test_main_rows_flag_defaults_do_not_change_plain_run(smoke):

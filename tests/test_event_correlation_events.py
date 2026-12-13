@@ -47,11 +47,12 @@ def test_registry_fields_match_the_data_dictionary():
     assert set(jobs.output_projection) == {f.name for f in fields_for("slurm_jobs-*")}
 
 
-def test_shared_registry_is_unchanged_and_unknown_patterns_are_refused():
+def test_legacy_view_uses_shared_entries_and_refuses_unknown_patterns():
     shared = load_registry(DEFAULT_REGISTRY_PATH)
-    assert {p.pattern_id for p in shared.patterns} == {"fabric_health", "controller_log", "ilo_events"}
+    assert shared.get(PORTSTATE_PATTERN_ID) == require_pattern(REG, PORTSTATE_PATTERN_ID)
+    assert shared.get(JOBS_PATTERN_ID) == require_pattern(REG, JOBS_PATTERN_ID)
     with pytest.raises(RegistryError):
-        require_pattern(REG, "fabric_health")
+        require_pattern(REG, "unregistered_family")
 
 
 # ---- physical field resolution -----------------------------------------------------

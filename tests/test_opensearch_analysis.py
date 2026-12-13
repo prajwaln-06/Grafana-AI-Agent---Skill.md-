@@ -62,7 +62,8 @@ def test_packaged_registry_analyses_load_and_are_all_unverified(os_registry):
     got = {p.pattern_id: sorted(p.analyses) for p in os_registry.patterns}
     assert got == {"fabric_health": ["absence", "recurrence"],
                    "controller_log": ["context_window", "text_ratio_shortfall"],
-                   "ilo_events": ["ingest_lag"]}
+                   "ilo_events": ["ingest_lag"],
+                   "slingshot_portstate": [], "slurm_jobs": []}
     assert all(cfg["verified"] is False for p in os_registry.patterns for cfg in p.analyses.values())
 
 

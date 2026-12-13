@@ -1,7 +1,5 @@
-Defines the OpenSearch log-search domain: the three supported index families,
-what questions route to them, and the caveats shared by all three. Does not
-contain per-index schema detail — see `fabric-health.md`, `controller-log.md`,
-and `ilo-events.md` for that.
+Defines the registered OpenSearch families, what questions route to them,
+and their shared caveats. Each family reference describes its own fields and query semantics.
 
 ## Contents
 
@@ -17,7 +15,7 @@ and `ilo-events.md` for that.
 ## Quick Facts
 
 - **Data source:** opensearch
-- **Covers:** Read-only log and event search over three index families. Each
+- **Covers:** Read-only log, event, and job search over registered index families. Each
   family is identified by a stable `pattern_id`, which the runtime index
   registry (`app/opensearch_catalog/index_registry.json`) maps to the only
   index pattern that may ever be queried.
@@ -28,6 +26,8 @@ and `ilo-events.md` for that.
 | `fabric_health` | Slingshot fabric health documents: heartbeats and port/switch faults | [fabric-health.md](fabric-health.md) |
 | `controller_log` | Controller syslog-style messages per host and service | [controller-log.md](controller-log.md) |
 | `ilo_events` | iLO / BMC (Redfish) event log entries | [ilo-events.md](ilo-events.md) |
+| `slingshot_portstate` | Timestamped Slingshot port-state transitions | [slingshot-portstate.md](slingshot-portstate.md) |
+| `slurm_jobs` | Slurm job execution intervals and per-node-location records | [slurm-jobs.md](slurm-jobs.md) |
 
 - **Index names:** this skill refers to families by `pattern_id`. A query's
   `index` value is resolved from the registry by the pipeline; never write an
@@ -78,7 +78,7 @@ Do not use this reference for:
   node's temperature peaked"). Answer each part separately when the user names
   the entity for each; do not infer that a Prometheus label value equals a log
   host value.
-- Logs from sources that are not one of the three families above → `unmapped`.
+- Logs from sources outside the registered families above → `unmapped`.
 
 ## Entity Model
 
@@ -106,7 +106,7 @@ an answer that relies on a flagged behavior must say so plainly.
 | `severity_vocabulary_per_index` | Severity values differ in case and vocabulary per family; read exact stored values, never assume them |
 | `text_not_aggregatable` | Free-text message fields are for search (`match` / `match_phrase`), never for grouping |
 
-Time ranges and histograms use the ingest time field `@timestamp`. Row order depends on the query's permitted sort and the text ranking setting.
+Time ranges and histograms use the registered query time field. Row order depends on the query's permitted sort and the text ranking setting.
 
 ## Query Intents
 
@@ -204,7 +204,7 @@ stating a count or a time range.
 | `aggregation` | type, `approximate` and why: `cardinality` is an estimate; terms counts may be off by `doc_count_error_upper_bound`; `sum_other_doc_count` documents fall outside the returned buckets |
 | `partial`, `partial_reasons`, `shards`, `shard_failures` | the search timed out or some shards failed, so results may be incomplete. If every shard fails the result is an error, not an empty answer |
 | `query_window` | the window that was asked for (always within the 7-day cap) |
-| `observed_range` | the earliest and latest `@timestamp` **among the returned rows (or non-empty buckets) only**. It is not the full range of data available in OpenSearch and not the query window; absent data at the edges of the window cannot be told from this |
+| `observed_range` | earliest and latest values of the registered time field **among the returned rows or non-empty buckets**. This is not the full range of data available in OpenSearch and not the query window. |
 | `severity_vocabulary`, `severity_vocabulary_provisional` | how far each severity vocabulary is trusted (`observed`, `documented`, `provisional`); a verdict that rests on a provisional vocabulary must be presented as such |
 | `redaction` | counts of masked user names and IP addresses and the policy used |
 | `text_search`, `text_search_note` | Search keywords, integer minimum if any, its source (`default`, `explicit`, `none`), and whether ranking applied. The note explains a threshold and how to loosen it, or describes a text search that returned no matches |
@@ -238,12 +238,12 @@ URL, as it is for Prometheus.
 
 ## Guardrails
 
-- Route requests only to the three families defined here; anything else is
+- Route requests only to the registered families defined here; anything else is
   `unmapped`.
 - Use only field paths the runtime field catalog confirms for the selected
   family; never invent a field, a `.keyword` sub-field, or an index.
 - Never assume a severity value; use the stored value for that family.
-- Every query needs a bounded time range on `@timestamp`. When the user states
+- Use a bounded range on the registered time field for ordinary time-window searches. When the user states
   no window, use the last 24 hours (`now-24h` to `now`), the window every
   question in this domain's catalogue uses, and say that you assumed it. The
   one-hour default in the Prometheus rules does NOT apply to log questions: a

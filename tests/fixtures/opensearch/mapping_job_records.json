@@ -1,0 +1,41 @@
+{
+  "slurm_jobs-2026.07.21": {
+    "mappings": {
+      "properties": {
+        "server_name": {
+          "type": "keyword"
+        },
+        "job_id": {
+          "type": "keyword"
+        },
+        "job_name": {
+          "type": "keyword"
+        },
+        "geoname": {
+          "type": "keyword"
+        },
+        "geolocation": {
+          "type": "keyword"
+        },
+        "job_state": {
+          "type": "keyword"
+        },
+        "exit_code": {
+          "type": "keyword"
+        },
+        "start_time": {
+          "type": "date"
+        },
+        "end_time": {
+          "type": "date"
+        },
+        "@timestamp": {
+          "type": "date"
+        },
+        "nodes_assigned": {
+          "type": "keyword"
+        }
+      }
+    }
+  }
+}
