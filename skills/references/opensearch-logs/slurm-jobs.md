@@ -70,6 +70,10 @@ For jobs active on a supplied node location at instant T, query the location
 with an exact term and use `lte: T` on `start_time` and `gt: T` on
 `end_time`. This is a specification example for the shared workflow.
 
+## Linking from other sources
+
+`neighbor-to-job-geoname` links the selected [port-state event](slingshot-portstate.md) `Neighbor` to the job record's `geoname`. Strip only the trailing `h` and its digits. For example, `x1000c1s0b0n1h0` becomes `x1000c1s0b0n1`. Use the event occurrence timestamp to evaluate the job interval.
+
 ## Interpretation
 
 A matching job was running on the matched node at that instant and was

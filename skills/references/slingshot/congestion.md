@@ -42,6 +42,10 @@ Series are scoped to a fabric port. The simulator exposes `location`, `switch`, 
 
 For a question anchored at a UTC instant, bind the five-minute range to that instant. A threshold comparison retains the samples above 75 and preserves their values and series identities. Treat the inferred percent scale as provisional when presenting values.
 
+## Linking from other sources
+
+`port-to-congestion-location` links the selected [port-state event](../opensearch-logs/slingshot-portstate.md) `Port` to the Prometheus `location` label. Copy the full identifier unchanged. For example, `Port` value `x1000c1r3j100p0` becomes `location="x1000c1r3j100p0"`. Base the time window on the occurrence timestamp.
+
 ## Interpretation
 
 An empty result means the query returned no sample above 75. Data availability remains unknown without a separate coverage check. The threshold of 75 is a project rule for this exercise. An elevated sample supports a congestion finding for the selected port and interval. Establishing the cause or job impact requires additional evidence.

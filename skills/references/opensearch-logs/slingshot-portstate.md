@@ -66,6 +66,11 @@ A request for an edge link-down on full port `x1000c1r3j100p0` at UTC time T
 uses the three exact terms above and `EventTimestamp` bounds `gte: T` and
 `lte: T`. This is a specification example for the shared workflow.
 
+## Linking to other sources
+
+- `neighbor-to-job-geoname` links `Neighbor` to the [job record](slurm-jobs.md) `geoname`. Strip the trailing `h` and its digits. For example, `x1000c1s0b0n1h0` becomes `x1000c1s0b0n1`.
+- `port-to-congestion-location` links the full `Port` to the [congestion metric](../slingshot/congestion.md) `location` label. Copy it exactly. For example, use `location="x1000c1r3j100p0"` for `Port` value `x1000c1r3j100p0`.
+
 ## Interpretation
 
 A matching row establishes that the source recorded a transition for that

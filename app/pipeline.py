@@ -265,8 +265,8 @@ query actually runs.
     3. Otherwise executes the root result itself, in-process
        (`executor.execute_contract`), so `_resolve_dependent_entry` can
        read each dependent's parent's real, already-executed data.
-    4. Resolves each dependent intent, in topological order, with exactly
-       ONE Generator call each (`_run_generator`'s new, purely-additive
+    4. Resolves each dependent intent in topological order (`_run_generator`'s
+       purely additive
        `parent_context_text` parameter carries the parent's resolved
        entity label/value and latest execution value into that one
        prompt -- see `_summarize_parent_entries_for_prompt`). A parent's
@@ -281,13 +281,11 @@ query actually runs.
        same "inject a fixed, already-valid-shape entry" precedent
        `_unmapped_entry_for` already establishes for unresolved topics),
        never a hard failure of the whole response. A dependent query that
-       DOES validate, but whose generated PromQL does not actually retain
-       an equality filter on its parent's resolved value
-       (`_query_retains_entity_filter`, reusing validator.py's own
-       Principle-9 label-equality extraction), is never executed as an
-       unfiltered query -- it is returned with a synthetic
-       `execution_status: "endpoint_error"` block instead, exactly as any
-       other execution-time failure already looks to the frontend.
+       passes ordinary validation still needs evidence for its identifying
+       literals and must retain the resolved entity filter. A provenance
+       failure uses the existing one-repair budget. If it persists, the
+       query is withheld and an `execution_status: "endpoint_error"` block
+       reports the reason.
     5. Reassembles every intent's entry back into the question's original
        order, builds a deterministic (no second LLM call)
        `_build_dependency_synthesis` one-line summary from the combined,
@@ -316,7 +314,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
-from app import executor, label_discovery, llm_client, validator
+from app import executor, label_discovery, llm_client, query_provenance, validator
 from app.opensearch_catalog import canonical as os_canonical, runtime as os_runtime
 from app.opensearch_catalog import timings as os_timings
 from app.opensearch_catalog.context import OpenSearchContext
@@ -1154,8 +1152,7 @@ def _summarize_parent_entries_for_prompt(parent_ids: list[str],
     """Builds the `parent_context_text` block fed to a dependent intent's
     single Generator call (see `_run_generator`'s `parent_context_text`
     parameter and `_DEPENDENCY_GENERATOR_ADDENDUM`), and separately
-    returns the resolved {label_key: value} mapping used by this module's
-    own deterministic `_query_retains_entity_filter` safety guard. Reads
+    returns the resolved {label_key: value} mapping for provenance validation. Reads
     ONLY already-normalized `execution.series` data (see normalizer.py) --
     never re-queries anything itself. A parent that didn't execute
     successfully, or whose series carry no labels at all, is described in
@@ -1187,24 +1184,6 @@ def _summarize_parent_entries_for_prompt(parent_ids: list[str],
         + "\n".join(lines)
     )
     return resolved_values, note
-
-
-def _query_retains_entity_filter(promql: str, resolved_values: dict[str, str]) -> bool:
-    """Deterministic (no LLM), pipeline-internal safety guard specific to
-    the dependency-resolution path: confirms a dependent's generated
-    PromQL actually filters on every entity value resolved from its
-    parent's already-executed result, rather than trusting the Generator's
-    own compliance with `_DEPENDENCY_GENERATOR_ADDENDUM`'s instruction to
-    do so. Reuses validator.py's own Principle-9 label-equality extraction
-    (`_extract_promql_label_equalities`) rather than a second regex, so
-    this can never disagree with how the rest of the pipeline already
-    reads label selectors out of a PromQL string. Vacuously true when no
-    entity values were resolved at all (nothing to check against)."""
-    if not resolved_values:
-        return True
-    equalities = validator._extract_promql_label_equalities(promql)
-    present_values = {value for (_key, op, value) in equalities if op == "="}
-    return all(value in present_values for value in resolved_values.values())
 
 
 def _dependency_unresolved_entry(dep_matched: dict, reason: str) -> dict:
@@ -1247,24 +1226,14 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
                                     panic_mode: bool, action_intent: str, skill_index: SkillIndex,
                                     settings: Settings, context: PipelineContext,
                                     catalog: Catalog | None) -> dict:
-    """Resolves exactly ONE dependent intent with exactly ONE Generator
-    call (no Level-2/Level-3 cascade -- a dependent intent is already
-    scoped to a single matched reference, and its concrete entity value
-    doesn't exist before its parent executes, so retrying the same call
-    again would never change the outcome the way a broader candidate scope
-    can for the flat path). See this module's docstring for the full
-    per-step design note."""
+    """Generate and validate one dependent intent at its routed reference."""
     intent_id = dep_matched["intent_id"]
     parent_ids = dep_matched.get("depends_on") or []
     parent_entries = [resolved_entries_by_id.get(pid) for pid in parent_ids]
     resolved_values, parent_context_text = _summarize_parent_entries_for_prompt(parent_ids, parent_entries)
 
     if not all(_resolve_parent_entity(pid, e)[0] is not None for pid, e in zip(parent_ids, parent_entries)):
-        # Deterministic, not left to the LLM: with any parent unresolved
-        # there is no entity to filter on, so `_query_retains_entity_filter`
-        # below would be vacuously true and an every-instance query would
-        # run if the Generator ignored the prompt's "unsupported_metric"
-        # instruction. Never call the Generator at all in that case.
+        # An unresolved parent supplies no entity filter for this read.
         logger.warning(
             "dependent_query_resolution: dependent intent %r has an unresolved parent (%s); not "
             "generating or executing it.", intent_id, parent_context_text,
@@ -1296,82 +1265,73 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
         catalog_status_by_metric = _catalog_status_by_metric(catalog)
     candidate_scope = {m["name"] for m in generator_context.metric_metadata} or None
 
-    raw_contract = await _run_generator(
-        question, [dep_matched], panic_mode, generator_context, skill_index, settings, context,
-        action_intent=action_intent, parent_context_text=parent_context_text,
-        stage_scope_text=_dependent_stage_scope_text(dep_matched),
-    )
-    normalized = _normalize_then_canonicalise(raw_contract, generator_context.opensearch)
-    validated = validator.validate_contract(
-        normalized,
-        candidate_metric_scope=candidate_scope,
-        known_metrics=generator_context.known_prometheus_metrics,
-        labels_by_metric=generator_context.labels_by_metric,
-        label_values_by_metric=generator_context.label_values_by_metric,
-        known_references=known_references,
-        known_datasources=known_datasources,
-        catalog_status_by_metric=catalog_status_by_metric,
-        opensearch_context=generator_context.opensearch,
-    )
-    if not validated.passed:
-        logger.warning(
-            "dependent_query_resolution: dependent intent %r failed validation: %s",
-            intent_id, validated.reason,
-        )
-        return _dependency_unresolved_entry(dep_matched, f"could not be validated ({validated.reason}).")
+    try:
+        links = await asyncio.to_thread(query_provenance.load_source_links, skill_index.skills_root)
+    except query_provenance.ProvenanceError as exc:
+        return _dependency_unresolved_entry(dep_matched, f"could not load source links ({exc}).")
 
-    if normalized.get("mode") == "multi":
-        # A dependent's own Generator call is scoped to exactly one matched
-        # reference and must resolve to exactly one measurement. A multi
-        # result means it did not honor that scope (typically: it re-built
-        # the upstream part too) -- never guess which entry was the
-        # intended one (the first may well be the upstream measurement).
-        logger.warning(
-            "dependent_query_resolution: dependent intent %r produced a multi-result contract "
-            "(%d entries) for one dependent measurement; rejecting it.",
-            intent_id, len(normalized.get("results", [])),
-        )
-        return _dependency_unresolved_entry(
-            dep_matched, "produced more than one result for a single dependent measurement.",
-        )
-    entry = {k: v for k, v in normalized.items() if k != "mode"}
-    used = entry.get("reference_used")
-    if used is not None and used != dep_matched.get("reference_path"):
-        # Exporter-wide `known_references` (it includes the shared
-        # overview.md) means the Validator alone can't confirm this
-        # result is for the reference this dependent was routed to.
-        logger.warning(
-            "dependent_query_resolution: dependent intent %r was routed to %r but its result claims "
-            "reference_used=%r; rejecting it.", intent_id, dep_matched.get("reference_path"), used,
-        )
-        return _dependency_unresolved_entry(
-            dep_matched, f"claimed an unexpected reference ({used!r}) instead of its routed one.",
+    async def generate(repair=None):
+        return await _run_generator(
+            question, [dep_matched], panic_mode, generator_context, skill_index, settings, context,
+            action_intent=action_intent, parent_context_text=parent_context_text,
+            stage_scope_text=_dependent_stage_scope_text(dep_matched), repair=repair,
         )
 
-    if (entry.get("status") in executor.EXECUTABLE_STATUSES
-            and (entry.get("data_source") or "").strip().lower() == "prometheus"
-            and resolved_values):
-        promql = entry.get("query")
-        if isinstance(promql, str) and not _query_retains_entity_filter(promql, resolved_values):
-            logger.warning(
-                "dependent_query_resolution: generated query for intent %r did not retain the "
-                "resolved entity filter %s; refusing to execute it as an unfiltered query.",
-                intent_id, resolved_values,
+    raw_contract = await generate()
+    evidence = [entry for entry in parent_entries if entry is not None]
+    while True:
+        normalized = _normalize_then_canonicalise(raw_contract, generator_context.opensearch)
+        validated = validator.validate_contract(
+            normalized,
+            candidate_metric_scope=candidate_scope,
+            known_metrics=generator_context.known_prometheus_metrics,
+            labels_by_metric=generator_context.labels_by_metric,
+            label_values_by_metric=generator_context.label_values_by_metric,
+            known_references=known_references,
+            known_datasources=known_datasources,
+            catalog_status_by_metric=catalog_status_by_metric,
+            opensearch_context=generator_context.opensearch,
+        )
+        if not validated.passed:
+            logger.warning("Dependent intent %r failed validation: %s", intent_id, validated.reason)
+            return _dependency_unresolved_entry(dep_matched, f"could not be validated ({validated.reason}).")
+
+        if normalized.get("mode") == "multi":
+            return _dependency_unresolved_entry(
+                dep_matched, "produced more than one result for a single dependent measurement.",
             )
+        entry = {k: v for k, v in normalized.items() if k != "mode"}
+        used = entry.get("reference_used")
+        if used is not None and used != dep_matched.get("reference_path"):
+            return _dependency_unresolved_entry(
+                dep_matched, f"claimed an unexpected reference ({used!r}) instead of its routed one.",
+            )
+        if entry.get("status") not in executor.EXECUTABLE_STATUSES:
+            break
+
+        # Check the model's literals; canonicalisation may add trusted registry defaults.
+        failure = query_provenance.validate_dependent_query(
+            {**entry, "query": raw_contract.get("query")}, question, evidence, links,
+            required_values=resolved_values.values(),
+        )
+        if failure is None:
+            break
+        logger.warning("Dependent intent %r failed provenance validation: %s", intent_id, failure)
+        if context.repair_used:
             return {
                 **entry,
                 "execution": {
                     "execution_status": "endpoint_error",
-                    "error": (
-                        f"Dependent query did not retain the resolved entity value(s) "
-                        f"{resolved_values!r} from the upstream result; refusing to run it as an "
-                        "unfiltered query."
-                    ),
+                    "error": failure,
                     "result_type": None,
                     "endpoint": None,
                     "fetched_at": _now_iso(),
                 },
             }
+        context.repair_used = True
+        instruction = _generator_repair_instruction(failure, json.dumps(raw_contract, ensure_ascii=False))
+        with os_timings.stage("repair_ms"):
+            raw_contract = await generate(instruction)
 
     return await asyncio.to_thread(executor.execute_contract, {"mode": "single", **entry}, settings)
 
@@ -1538,6 +1498,13 @@ async def _run_dependency_aware_pipeline(question: str, matched: list[dict], pla
     return combined
 
 
+def _generator_repair_instruction(reason: str, previous: str) -> str:
+    return (f"Your previous answer was rejected by the validator with this error:\n{reason}\n"
+            f"Your previous answer was:\n{previous}\n"
+            "Return one corrected, complete JSON answer that follows the response contract. "
+            "Do not change what the user asked.")
+
+
 async def _run_generation_attempt(question: str, matched: list[dict], panic_mode: bool,
                                    generator_context: "GeneratorContext", skill_index: SkillIndex,
                                    settings: Settings, context: "PipelineContext", action_intent: str,
@@ -1579,10 +1546,7 @@ async def _run_generation_attempt(question: str, matched: list[dict], panic_mode
     if not validated.passed and not validated.candidate_scope_violation and not context.repair_used:
         context.repair_used = True
         reason = validated.reason
-        instruction = (f"Your previous answer was rejected by the validator with this error:\n{reason}\n"
-                       f"Your previous answer was:\n{previous}\n"
-                       "Return one corrected, complete JSON answer that follows the response contract. "
-                       "Do not change what the user asked.")
+        instruction = _generator_repair_instruction(reason, previous)
         with os_timings.stage("repair_ms"):
             contract, merged, validated = validate(await generate(repair=instruction))
         if validated.passed:

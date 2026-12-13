@@ -785,8 +785,9 @@ def test_dependent_query_that_drops_the_resolved_filter_is_never_executed(skill_
         raw_data={"resultType": "vector", "result": [{"metric": {"instance": "node-7:9100"}, "value": [1735689600, "92.5"]}]},
     )
 
+    draft = MagicMock(parsed=unfiltered_dependent_contract)
     with patch.object(llm_client, "call_llm_json",
-                       side_effect=[router_resp, MagicMock(parsed=root_contract), MagicMock(parsed=unfiltered_dependent_contract)]), \
+                       side_effect=[router_resp, MagicMock(parsed=root_contract), draft, draft]) as model, \
          patch.object(label_discovery, "discover_label_details_for_metrics", return_value=label_details), \
          patch.object(prometheus_client, "query_instant", return_value=root_outcome), \
          patch.object(prometheus_client, "query_range") as mock_range:
@@ -795,6 +796,8 @@ def test_dependent_query_that_drops_the_resolved_filter_is_never_executed(skill_
             skill_index, enabled,
         ))
 
+    assert model.call_count == 4
+    assert "Your previous answer was rejected by the validator" in model.call_args.kwargs["prompt"]
     assert not mock_range.called  # the unsafe query was never actually run
     dependent_entry = result["results"][1]
     assert dependent_entry["status"] == "ok"
@@ -1189,20 +1192,40 @@ def test_malformed_dependent_contract_becomes_unsupported_and_never_executes(ski
     assert result["synthesis"] and "node_memory_MemAvailable_bytes" not in result["synthesis"]
 
 
-@pytest.mark.parametrize("bad_query", [
-    pytest.param("node_memory_MemAvailable_bytes", id="no-filter"),
-    pytest.param('node_memory_MemAvailable_bytes{node_id="node-99"}', id="filter-on-a-different-node"),
-    pytest.param('node_memory_MemAvailable_bytes{node_id=~".+"}', id="regex-match-all"),
+@pytest.mark.parametrize("bad_query, error", [
+    pytest.param("node_memory_MemAvailable_bytes", "unfiltered", id="no-filter"),
+    pytest.param('node_memory_MemAvailable_bytes{node_id="node-99"}', "unfiltered", id="filter-on-a-different-node"),
+    pytest.param('node_memory_MemAvailable_bytes{node_id=~".+"}', "literal matcher", id="regex-match-all"),
+    pytest.param('node_memory_MemAvailable_bytes{node_id="node-00",node_id!="node-99"}',
+                 "absent from the question and parent evidence", id="invented-extra-filter"),
 ])
-def test_dependent_without_the_resolved_equality_filter_cannot_execute(skill_index, bad_query):
-    """Scenario 4."""
-    llm = _ScriptedLLM(_router_resp(), _cpu_contract(), _mem_contract(bad_query))
+def test_unverified_dependent_filter_cannot_execute(skill_index, bad_query, error):
+    draft = _mem_contract(bad_query)
+    llm = _ScriptedLLM(_router_resp(), _cpu_contract(), draft, draft)
     result, llm, inst, rng = _run_compound(skill_index, llm)
 
+    assert inst.call_count == 1
     assert not rng.called
+    assert llm.call_count == 4
+    assert error in llm.prompts[-1]
     dependent = result["results"][1]
     assert dependent["execution"]["execution_status"] == "endpoint_error"
-    assert "unfiltered" in dependent["execution"]["error"]
+    assert error in dependent["execution"]["error"]
+
+
+def test_dependent_filter_repair_executes_only_the_verified_query(skill_index):
+    draft = _mem_contract('node_memory_MemAvailable_bytes{node_id="node-00",node_id!="node-99"}')
+    corrected = _mem_contract()
+    llm = _ScriptedLLM(_router_resp(), _cpu_contract(), draft, corrected)
+
+    result, llm, inst, rng = _run_compound(skill_index, llm)
+
+    assert inst.call_count == 1
+    assert llm.call_count == 4
+    assert "absent from the question and parent evidence" in llm.prompts[-1]
+    assert rng.call_count == 1
+    assert result["results"][1]["query"] == corrected["query"]
+    assert result["results"][1]["execution"]["execution_status"] == "success"
 
 
 @pytest.mark.parametrize("root_outcome", [

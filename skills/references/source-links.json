@@ -1,0 +1,26 @@
+[
+  {
+    "id": "neighbor-to-job-geoname",
+    "from": {
+      "reference": "references/opensearch-logs/slingshot-portstate.md",
+      "field": "Neighbor"
+    },
+    "to": {
+      "reference": "references/opensearch-logs/slurm-jobs.md",
+      "field": "geoname"
+    },
+    "transform": {"type": "strip_suffix_regex", "pattern": "h[0-9]+$"}
+  },
+  {
+    "id": "port-to-congestion-location",
+    "from": {
+      "reference": "references/opensearch-logs/slingshot-portstate.md",
+      "field": "Port"
+    },
+    "to": {
+      "reference": "references/slingshot/congestion.md",
+      "label": "location"
+    },
+    "transform": {"type": "identity"}
+  }
+]

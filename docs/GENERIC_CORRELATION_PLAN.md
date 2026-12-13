@@ -20,3 +20,10 @@ Keep one commit per work package. Cache compatibility changes belong to WP4-CACH
 - The shared `app/catalog/catalog.json` retains the 43 vendor-generated entries and adds one simulator-reviewed entry through the existing catalog approval and serialization functions. Its trusted `unit` field is `null`, and its help text records the provisional scale and provenance. The vendor document remains the source for the other 43 entries.
 - The vendor-only generator produces 43 entries. When regenerating the shared artifact, retain the reviewed simulator row until the corresponding vendor record replaces it. The catalog consistency tests check both the vendor rows and the separate approved entry.
 - The exercise uses an inclusive five-minute window and a raw-value threshold of strictly greater than `75`. The threshold does not require a unit conversion. The domain reference records the limits of interpretation and requires a verified deployed unit for unit-dependent operations.
+
+## WP3 dependent query validation
+
+- `skills/references/source-links.json` declares two links. Both endpoints of each link document the same field mapping and worked example. The Validator uses the JSON to verify transformed values for the declared target. The Markdown teaches the relationship.
+- A dependent query can use identifying literals from the question or a successful parent response. It must retain the resolved entity filter as a positive exact match. A provenance failure can use the same one-repair budget as ordinary validation. A query that still fails stays out of execution.
+- Ordinary relative-time defaults continue to use the current time grammar. Provenance checks an anchored expression against its stated instant. WP4 adds support for those expressions in validation and execution.
+- WP5 supplies the link list to the Router. WP6 enables and tests cross-backend dependencies. WP3 exercises the two links at the Validator boundary and covers repair through the existing Prometheus dependency path.
