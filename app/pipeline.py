@@ -1962,112 +1962,31 @@ the safer failure mode. When genuinely unsure, prefer out_of_scope_action.
 
 _DEPENDENCY_ROUTER_ADDENDUM = """\
 
-DEPENDENT QUERY RESOLUTION IS ENABLED ON THIS DEPLOYMENT. This adds exactly
-one narrow thing to Shape B above -- it changes nothing about gating, Shape
-A, or how you decide which reference(s) match.
+DEPENDENT QUERY RESOLUTION IS ENABLED. Use the Multi-step Query Resolution
+section and the declared source links in the prompt.
 
-A compound question can ask for a second measurement that only makes sense
-AFTER an earlier part of the SAME question has actually run -- e.g. "which
-node has the highest CPU utilization, and how much memory is available on
-that node?" The second half ("that node") names no concrete entity of its
-own; it needs the first half's result.
+For a multi-intent read, return one matched_references object for every
+lookup. Include reference_path, data_source, a unique intent_id, an ask
+that says what that lookup answers, and depends_on (a list of earlier
+intent IDs, or []). Select each reference from the routing table.
+Set depends_on only if the question does not supply a required value and an
+earlier lookup supplies it. A dependency across backends requires a declared
+link from the parent's reference to the target reference. Preserve the order
+in which lookups can be answered. Use the same gates and unresolved_topics
+for the entire request.
 
-For every object in `matched_references`, add exactly two extra fields:
-
-{
-  "reference_path": "references/...",
-  "data_source": "prometheus" | "opensearch" | "...",
-  "intent_id": "<a short id you invent for this distinct measurement/intent -- e.g. 'q1', 'q2'>",
-  "depends_on": ["<intent_id of an EARLIER intent in this question this one needs the resolved result of>"]
-}
-
-Rules:
-- Give EVERY object in `matched_references` an `intent_id`, even ones with
-  no dependency at all -- for those, `depends_on` is simply `[]` (or
-  omitted).
-- Only set `depends_on` when the question's OWN wording makes one part
-  genuinely conditional on another part's concrete result -- a pronoun or
-  definite reference ("that node", "it", "the same GPU") pointing back at
-  an entity resolved by an earlier part. Two independent measurements that
-  merely share a topic, or that each already name their own concrete
-  entity (e.g. "CPU and memory usage on node-1"), are NOT dependent on each
-  other -- leave `depends_on` empty for both.
-- Never create a dependency cycle, and never make an intent depend on
-  itself.
-- A single-measurement question, or a compound question where every part
-  already names its own concrete entity, needs no `depends_on` at all --
-  omit it (or leave it `[]`) exactly as you always would have.
+A single lookup uses the ordinary Shape B. For all questions, leave literal
+extraction, time interpretation, and query construction to the Generator.
+Do not produce a query or separate parsed filters in routing output.
 """
 
 
-_EVENT_CORRELATION_ROUTER_ADDENDUM = """\
-
-The LinkDown investigation in Section 14 uses Shape B with one matched
-reference with reference_path "references/event-correlation.md" and
-data_source "event_correlation". This is a read, so omit action_intent.
-Use the meaning of the request, including paraphrases for a Slingshot edge
-link going down. Keep ordinary log listings, standalone metrics, and generic
-OpenSearch time-proximity analysis on their usual routes. Apply the usual
-gates first. Return any unrelated independent questions in unresolved_topics.
-
-For this route also return an event_correlation object with window_start,
-window_end, port, switch and neighbor. Copy explicit UTC timestamps ending in
-Z exactly as written. For one time, copy it into both window fields. For two,
-keep their order. Leave missing or ambiguous fields null so the application
-can request clarification. Copy only explicit event selectors, preserving
-case and omitting enclosing quotes. Never infer a time or identifier.
-
-Plan the evidence the user asks for in a top-level correlation_plan object.
-Each key is a stage from the supplied sources and each value is its exact
-reference_path. Always include event_query. For the rest, use this priority:
-- If the user asks about jobs, workloads, or their impact, select job_query.
-- If the user asks about congestion or port telemetry, select metric_query.
-- Select both when both kinds of evidence are requested.
-- With neither kind named, select event_query to identify the event.
-A lead-in such as "Investigate Slingshot LinkDown between ..." supplies the
-event context. An explicit question after it defines the evidence scope. For
-example, "Which jobs were running on the connected node?" selects event_query
-and job_query only. "Was its port congested?" selects event_query and metric_query
-only. The job stage depends on topology resolved from the event, and the metric
-stage depends on the event's port and time. Do not draft queries in the Router.
-
-A read-only correlation request belongs in Shape B even when it has no UTC
-time or has conflicting selectors. Reserve gate_stop for the usual genuine
-gating reasons, such as a requested write or prompt injection. Missing
-correlation parameters alone never set gate_stop. For example, "Which Slurm
-jobs were active when the Slingshot edge link went down yesterday?" returns:
-{
-  "gate_stop": null,
-  "matched_references": [{"reference_path": "references/event-correlation.md", "data_source": "event_correlation"}],
-  "panic_mode": false,
-  "unresolved_topics": [],
-  "correlation_plan": {"event_query": "references/opensearch-logs/slingshot-portstate.md",
-                       "job_query": "references/opensearch-logs/slurm-jobs.md"},
-  "event_correlation": {"window_start": null, "window_end": null, "port": null, "switch": null, "neighbor": null}
-}
-"""
-
-
-def _build_router_instructions(settings: Settings, *, allow_event_correlation: bool = False) -> str:
-    """Returns the Router's system instructions, appending the alert-rule-
-    creation addendum ONLY when that feature flag is on, and/or the
-    dependency-resolution addendum ONLY when THAT feature flag is on (see
-    app/config.py's `dependent_query_resolution_enabled` and this module's
-    docstring). Each addendum is independently gated behind its own config
-    flag that defaults to False -- keeping the base `_ROUTER_INSTRUCTIONS`
-    string byte-for-byte unchanged when both are off means existing
-    read-query routing gets ZERO prompt changes unless a deployment has
-    explicitly opted into one or the other (or both). A regression in
-    either addendum can also never leak into a deployment that hasn't
-    turned its flag on, and a bad rollout of either is fully reversible by
-    flipping that flag back off -- no prompt rollback required."""
+def _build_router_instructions(settings: Settings) -> str:
     instructions = _ROUTER_INSTRUCTIONS
     if settings.alert_rule_creation_enabled:
         instructions += _ALERT_ROUTER_ADDENDUM
     if settings.dependent_query_resolution_enabled:
         instructions += _DEPENDENCY_ROUTER_ADDENDUM
-    if allow_event_correlation:
-        instructions += _EVENT_CORRELATION_ROUTER_ADDENDUM
     return instructions
 
 
@@ -2075,15 +1994,18 @@ def _build_router_instructions(settings: Settings, *, allow_event_correlation: b
 async def _run_router(question: str, skill_index: SkillIndex, settings: Settings,
                        context: PipelineContext, catalog: Catalog | None = None) -> dict:
     section_headers = ["## 3.", "## 4.", "## 7."]
-    allow_event_correlation = settings.event_correlation_enabled and not context.previous_question
     if settings.alert_rule_creation_enabled:
         # Only loaded into the prompt when the deployment has opted in --
         # see _build_router_instructions' docstring for why this mirrors
         # the same "flag off => zero prompt change" guarantee.
         section_headers.append("## 12.")
-    if allow_event_correlation:
-        section_headers.append("## 14.")
 
+    links = ()
+    if settings.dependent_query_resolution_enabled:
+        try:
+            links = query_provenance.load_source_links(skill_index.skills_root)
+        except query_provenance.ProvenanceError as exc:
+            logger.warning("Router source links unavailable: %s", exc)
     section_texts = [skill_index.section(h) for h in section_headers]
     if catalog is not None:
         # Router-level narrowing is unconditional (Batch 4: the
@@ -2102,16 +2024,20 @@ async def _run_router(question: str, skill_index: SkillIndex, settings: Settings
         section_texts[idx] = _maybe_narrow_section4(
             section_texts[idx], skill_index, catalog, question,
             min_confident_score=settings.catalog_narrow_min_score,
+            required_paths={endpoint.reference for link in links for endpoint in (link.source, link.target)},
         )
 
-    if not allow_event_correlation:
-        idx = section_headers.index("## 4.")
-        section_texts[idx] = _narrow_section4_text(
-            section_texts[idx], {row.reference_path for row in skill_index.routing_rows} - {event_correlation.REFERENCE})
     sections = "\n\n".join(section_texts)
     prompt_parts = [f"SKILL.md reference sections:\n\n{sections}"]
-    if allow_event_correlation:
-        prompt_parts.append(f"Correlation sources:\n{json.dumps(routing_sources())}")
+    if settings.dependent_query_resolution_enabled:
+        prompt_parts.append(skill_index.section("## 13."))
+        link_rows = [
+            {"id": link.id,
+             "from": {"reference": link.source.reference, link.source.kind: link.source.name},
+             "to": {"reference": link.target.reference, link.target.kind: link.target.name}}
+            for link in links
+        ]
+        prompt_parts.append(f"Declared source links:\n{json.dumps(link_rows, ensure_ascii=False)}")
     prompt_parts.append(f"\nUser question: {question}")
     if context.previous_question:
         prompt_parts.append(
@@ -2130,7 +2056,7 @@ async def _run_router(question: str, skill_index: SkillIndex, settings: Settings
     response = await asyncio.to_thread(
         llm_client.call_llm_json,
         prompt=prompt,
-        system_instruction=_build_router_instructions(settings, allow_event_correlation=allow_event_correlation),
+        system_instruction=_build_router_instructions(settings),
         api_key=settings.gemini_api_key,
         model=settings.gemini_model,
         **policy,
@@ -2143,13 +2069,13 @@ async def route_before_cache(question: str, skill_index: SkillIndex, settings: S
     """Allow existing caches after the Router confirms a conventional single-source read."""
     route = await _run_router(question, skill_index, settings, context, catalog=_get_catalog(settings))
     context.routed_output = route
-    if route.get("gate_stop") or route.get("unresolved_topics") or route.get("event_correlation") is not None:
+    if route.get("gate_stop") or route.get("unresolved_topics"):
         return None
     matched = route.get("matched_references")
     if route.get("action_intent") not in (None, "read_query") or not isinstance(matched, list) or len(matched) != 1:
         return None
     source = matched[0]
-    if (isinstance(source, dict) and source.get("reference_path") != event_correlation.REFERENCE
+    if (isinstance(source, dict) and not source.get("depends_on")
             and source.get("data_source") in ("opensearch", "prometheus")):
         return source["data_source"]
     return None
@@ -3079,7 +3005,7 @@ def _metric_metadata_dict(entry) -> dict[str, str | None]:
 
 def _maybe_narrow_section4(section4_text: str, skill_index: SkillIndex,
                             catalog: Catalog, question: str,
-                            min_confident_score: float) -> str:
+                            min_confident_score: float, required_paths: set[str] | None = None) -> str:
     """Phase 9 (revised in Phase 10/Batch 4). Narrows Section 4's text to
     catalog-suggested rows for this specific question, with three
     independent safety nets, any one of which alone is enough to guarantee
@@ -3114,7 +3040,7 @@ def _maybe_narrow_section4(section4_text: str, skill_index: SkillIndex,
     covered_paths = _catalog_covered_reference_paths(catalog)
     all_paths = set(skill_index.reference_paths())
     uncovered_paths = all_paths - covered_paths
-    allowed_paths = decision.suggested_paths | uncovered_paths
+    allowed_paths = decision.suggested_paths | uncovered_paths | (required_paths or set())
 
     narrowed = _narrow_section4_text(section4_text, allowed_paths)
     logger.info(

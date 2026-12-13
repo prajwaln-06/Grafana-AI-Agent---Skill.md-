@@ -150,7 +150,6 @@ remove, or change which reference that metric's requests route to.
 | iLO / BMC event log (Redfish): BMC login and logout events, browser or IPMI access, event codes, event severity other than OK, unrepaired events and recommended actions, how long after creation BMC events were ingested | opensearch | [references/opensearch-logs/ilo-events.md](references/opensearch-logs/ilo-events.md) |
 | Timestamped Slingshot port-state transitions, including edge-port LinkDown events selected by occurrence time, port, switch, or neighbor | opensearch | [references/opensearch-logs/slingshot-portstate.md](references/opensearch-logs/slingshot-portstate.md) |
 | Slurm job records, execution intervals, jobs active on a node, and recorded job outcomes | opensearch | [references/opensearch-logs/slurm-jobs.md](references/opensearch-logs/slurm-jobs.md) |
-| Investigate a Slingshot edge-link outage by linking a LinkDown event to Slurm jobs and same-port congestion evidence (Section 14, opt-in) | event_correlation | [references/event-correlation.md](references/event-correlation.md) |
 | OpenSearch DSL syntax: query shape, leaf/compound clauses, date math, aggregations | opensearch | [references/opensearch-fundamentals.md](references/opensearch-fundamentals.md) |
 | The shape of the post-validation execution/results block (only relevant after a query has been accepted, never during construction) | n/a | [references/execution-contract.md](references/execution-contract.md) |
 
@@ -936,110 +935,40 @@ Grafana once that confirmation is received — this skill never learns whether
 the rule was actually created, confirmed, or discarded, and does not need
 to.
 
-## 13. Dependent Query Resolution (opt-in)
+## 13. Multi-step Query Resolution
 
-This section defines an **opt-in, application-level** exception to §6 Step
-6's normal "one flat construction pass" flow — like §12, it is gated behind
-its own deployment config flag (`app/config.py`'s
-`dependent_query_resolution_enabled`, default off) and changes nothing about
-how this skill behaves for a deployment that hasn't turned it on.
+A compound read may need separate lookups. Route each one to the reference
+that documents its evidence. For each matched lookup return `intent_id`,
+`reference_path`, `data_source`, `ask`, and `depends_on`. The `ask` is the part
+of the user's question the lookup answers. Quote supplied context there when
+needed. Leave the extraction of field values and times to the Generator.
 
-### 13.1 What this covers
+Set `depends_on` only when a lookup needs a value that the question leaves
+unstated and that an earlier result supplies. Always give a lookup with no
+prerequisite an empty list. Sharing a time, entity, or topic does not itself
+create a dependency. A cross-backend dependency requires one of the declared
+source links in the routing prompt. Never create a cycle. Single-lookups use
+the ordinary response shape. Alert proposals use their dedicated procedure.
 
-A compound question can ask for a second measurement that only makes sense
-**after** an earlier part of the SAME question has actually run — the later
-part names no concrete entity of its own; it refers back to whichever entity
-the earlier part's result turns out to be about. For example: "which node
-has the highest CPU utilization, and how much memory is available on **that
-node**?" The memory half cannot be constructed until the CPU half's query
-has actually executed and returned a winner.
+For example, "Which node has the highest CPU utilization, and how much memory
+is available on that node?" routes to CPU and memory. The memory lookup depends
+on the CPU lookup. The first query uses an instant top-one result so the
+application can resolve one node. A request for CPU and memory on a named node
+can run both lookups independently.
 
-This is narrower than an ordinary compound question (§6 Step 1, multiple
-measurements matched independently) and narrower than a follow-up question
-(§6 Step 2, resolved against `previous_question`/`previous_result` from a
-PRIOR turn). Dependent query resolution is for two (or more) measurements
-**within the same question**, where one's concrete entity comes from
-another's result.
+For an event investigation that names a port and exact UTC time, route the
+selection of the event, the lookup of work on its connected node, and the
+telemetry lookup to their evidence references. The connected-node lookup needs
+the event row. The telemetry lookup can run independently if its port and time
+are already stated. If it needs a field from the event row, declare that
+prerequisite. Use the target reference's documented link and query shape.
 
-Two independent measurements that merely share a topic, or that each
-already name their own concrete entity ("CPU and memory usage on node-1"),
-are **not** a dependency — both already have everything they need from the
-question itself, and are handled by the ordinary §6 procedure exactly as
-before, even with this feature enabled.
-
-### 13.2 How a dependency is recognized: `intent_id` / `depends_on`
-
-When this feature is enabled, every object this skill's routing phase
-matches may carry two additional fields, alongside `reference_path` and
-`data_source`:
-
-- `intent_id` — a short id for this one distinct measurement/intent within
-  the question (e.g. `"q1"`, `"q2"`).
-- `depends_on` — a list of the `intent_id`(s) of any EARLIER intent in this
-  same question whose concrete, resolved result this one needs. Empty (or
-  omitted) for a measurement that already stands on its own.
-
-Only set `depends_on` when the question's own wording makes one part
-genuinely conditional on another part's concrete result — a pronoun or
-definite reference ("that node", "it", "the same GPU") pointing back at an
-entity resolved by an earlier part. Never invent a dependency two
-measurements don't actually have merely because they're topically related.
-
-This tagging is validated deterministically before it is ever trusted:
-every entry must carry a usable, unique `intent_id`; every `depends_on`
-entry must name a real, different `intent_id`; and the resulting graph must
-be acyclic. Anything short of that — including simply no dependency
-declared at all, by far the most common case — is treated exactly like an
-ordinary, non-dependent set of matched references, with no different
-behavior visible anywhere in this skill's own construction procedure.
-
-### 13.3 Root construction: prefer an instant top/bottom-N query
-
-If the measurement being built is the ROOT of a dependency (an earlier part
-whose result a LATER part needs a concrete entity from) and the question
-asks for a highest/lowest/top/bottom entity, build it as an **instant**
-top/bottom-N query (`topk(1, ...)` / `bottomk(1, ...)`, `query_type:
-"instant"` — §8) rather than a range query. A range-query top/bottom-N can
-return the union of different winners across the window, which is unsafe to
-hand to a dependent measurement expecting exactly one resolved entity.
-
-### 13.4 Dependent construction: the resolved value MUST be retained
-
-If a dependent measurement is told which entity value was already resolved
-from an earlier, already-executed part of the same question (e.g.
-`node_id="node-7"`), the query built for it MUST include an explicit
-equality filter on that exact value — never omitted, and never constructed
-as an unfiltered query across every instance the metric reports for. This
-is checked mechanically, not only by instruction: a generated dependent
-query that does not retain the resolved filter is never executed against
-the live backend.
-
-If the upstream result could not be resolved at all, and the measurement
-cannot be meaningfully answered without it, this is a normal
-`unsupported_metric` case (§9) — explain that the required upstream value
-was unavailable, rather than guessing or returning an unfiltered query.
-
-### 13.5 `synthesis`: the one case it is ever non-null
-
-§6 Step 6 and §9.2 define `synthesis` as always `null` for an ordinary
-`mode: "multi"` response — that remains true. The ONLY exception is this
-feature's own response: once every intent (root and dependent) has resolved
-and executed, a short, deterministic (no second LLM call — plain formatting
-of the already-executed results' own data) one-line summary MAY populate
-`synthesis` instead of leaving it `null`. This is assembled entirely outside
-this skill's own per-question construction procedure; nothing in §5–§8
-changes to accommodate it.
-
-### 13.6 Scope
-
-This feature does not apply to alert-rule creation (§12) — an alert rule's
-condition query is never built from another intent's runtime data, and a
-`propose_alert_rule` request is never considered for dependency resolution
-regardless of what this deployment's flag is set to. It also does not
-re-route: if a dependent measurement's own construction attempt fails, this
-skill's routing table (§4) is not re-consulted for it mid-chain the way §5's
-Level-3 fallback might for an ordinary request — it resolves to
-`unsupported_metric` instead, per §13.4.
+The Generator uses only the current lookup's `ask`, reference, runtime field
+list, and required earlier evidence. Apply exact filters using the confirmed
+values and documented links. If a required earlier lookup returns no usable
+entity, explain why the dependent lookup could not run. When several entities
+match a lookup that needs one, ask the user to choose before running its
+dependents. Describe results using the interpretation in the matched references.
 
 ## 14. Slingshot LinkDown Correlation (opt-in)
 

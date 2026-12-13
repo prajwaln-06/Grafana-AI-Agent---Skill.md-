@@ -11,7 +11,7 @@ from app.event_correlation import TopologyFixture
 from app.event_correlation import service
 from app.event_correlation.query_generation import QueryGenerator
 from app.event_correlation.search import strip_url_credentials
-from app.skill_index import SkillIndex
+from app.skill_index import RoutingRow, SkillIndex
 from tests.event_correlation_fixtures import (
     MAPPING_ROW, METRIC_SAMPLE, adapter, event, fixture_route, fixture_source_query, job, metric_adapter,
 )
@@ -192,6 +192,7 @@ class Agent:
         self.metric = metric_adapter([METRIC_SAMPLE] if samples is None else samples)
         monkeypatch.setattr(agent_mod, "get_settings", lambda: self.settings)
         skills = SkillIndex.load(settings.skills_root, settings.catalog_path)
+        skills.routing_rows.append(RoutingRow("Legacy route fixture", (service.MODE,), service.REFERENCE))
         monkeypatch.setattr(agent_mod.ObservabilityQueryBuilderAgent, "_get_skill_index_or_reload", lambda _s: skills)
         monkeypatch.setattr(llm_client, "call_llm_json", self.model)
         monkeypatch.setattr(service, "ClientSearchPort", lambda _settings, trace: service.TracedSearchAdapter(self.search, trace))
@@ -230,7 +231,7 @@ class Agent:
         question = prompt.rsplit("User question: ", 1)[-1].strip()
         if self.router_override is not None:
             route = self.router_override
-        elif service.REFERENCE in system_instruction and (
+        elif self.settings.event_correlation_enabled and (
             re.search(r"slingshot link[ -]?down", question, re.IGNORECASE)
             and re.search(r"^(investigate|which jobs|what jobs)", question, re.IGNORECASE)
             or question.startswith("Slingshot LinkDown on port")
