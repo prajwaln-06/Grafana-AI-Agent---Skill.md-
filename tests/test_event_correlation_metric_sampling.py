@@ -157,6 +157,11 @@ def test_negative_results_distinguish_empty_from_present(samples, expected, phra
     assert result.status == "completed"
     assert not result.metric_evidence and result.metric_sampling["presence"] == expected
     assert phrase in format_result(result)
+    payload = result_to_dict(result)
+    metric_execution = next(item for item in payload["executions"] if item["stage"] == "metric_query")
+    assert [point["value"] for series in metric_execution["series"] for point in series["points"]] == [
+        sample["value"] for sample in samples
+    ]
 
 
 def test_sampling_details_are_in_the_text_and_structure():

@@ -129,6 +129,36 @@ def test_empty_response_body_is_treated_as_transient_and_retried():
     assert result.parsed == {"ok": True}
 
 
+def test_deadlined_generation_retries_malformed_json_with_remaining_time(monkeypatch):
+    clock, timeouts = [100.0], []
+
+    def generate(*args, timeout_seconds, **kwargs):
+        timeouts.append(timeout_seconds)
+        clock[0] += 2
+        return '{"query":' if len(timeouts) == 1 else '{"query": "up"}'
+
+    monkeypatch.setattr(llm_client.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(llm_client, "_call_gemini_once", generate)
+    result = llm_client.call_llm_json("q", "s", "key", "model", max_retries=3, timeout_seconds=10, deadline=105)
+
+    assert result.parsed == {"query": "up"}
+    assert timeouts == [5, 3]
+
+
+def test_deadlined_generation_skips_backoff_that_would_outlast_the_request(monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise llm_client._TransientError("unavailable", retry_after=2)
+
+    monkeypatch.setattr(llm_client.time, "monotonic", lambda: 100.0)
+    with patch.object(llm_client, "_call_gemini_once", side_effect=unavailable) as generate, patch("time.sleep") as pause:
+        with pytest.raises(llm_client.LLMCallError) as error:
+            llm_client.call_llm_json("q", "s", "key", "model", max_retries=3, deadline=101)
+
+    assert error.value.kind == "transient_provider_error"
+    assert generate.call_count == 1
+    pause.assert_not_called()
+
+
 def test_client_is_created_once_for_parallel_calls_and_separates_vertex_mode(monkeypatch):
     monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
     with patch("google.genai.Client", return_value=_fake_client('{"a": 1}')) as client:

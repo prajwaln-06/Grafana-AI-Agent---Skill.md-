@@ -12,8 +12,9 @@ from app.event_correlation import service
 from app.event_correlation.query_generation import QueryGenerator
 from app.event_correlation.search import strip_url_credentials
 from app.skill_index import SkillIndex
-from scripts.demo_event_correlation import fixture_route, fixture_source_query
-from tests.event_correlation_fixtures import MAPPING_ROW, METRIC_SAMPLE, adapter, event, job, metric_adapter
+from tests.event_correlation_fixtures import (
+    MAPPING_ROW, METRIC_SAMPLE, adapter, event, fixture_route, fixture_source_query, job, metric_adapter,
+)
 
 Q = "Which jobs were affected by the Slingshot LinkDown at 2026-07-21T18:15:00Z?"
 
@@ -259,12 +260,22 @@ def agent(monkeypatch, on):
 
 # ---- end to end -------------------------------------------------------------------------
 
-def test_end_to_end_success_through_the_agent(agent):
+def test_end_to_end_success_through_the_agent(agent, monkeypatch):
+    def old_builder(*_args, **_kwargs):
+        pytest.fail("A live Generator draft must not depend on a programmatically built query")
+
+    for module, builder in (("event_query", "build_event_query"), ("job_query", "build_job_query"),
+                            ("metric_query", "build_metric_query")):
+        monkeypatch.setattr(f"app.event_correlation.{module}.{builder}", old_builder)
     payload, _ = agent.ask(Q)
     r = payload["result"]
     assert payload["session_id"] is None and agent.pipeline_questions == [] and agent.executed == []
     assert agent.model_stages == ["router", "event_query", "job_query", "metric_query"]
     assert (r["mode"], r["status"]) == ("event_correlation", "completed")
+    assert r["routing"]["data_source"] == "event_correlation"
+    assert r["routing"]["reference_path"] == "references/event-correlation.md"
+    assert r["routing"]["inputs"] == {"window_start": AT, "window_end": AT}
+    assert r["routing"]["plan"]["metric_query"]["data_source"] == "prometheus"
     assert r["execution"]["execution_status"] == "success" and "error" not in r["execution"]
     c = r["event_correlation"]
     assert c["status"] == "completed" and c["findings_presented"] is True
@@ -274,6 +285,17 @@ def test_end_to_end_success_through_the_agent(agent):
     assert len(stages) == len(c["generated_queries"]) == len(agent.search.searches) + len(agent.metric.queries)
     assert all(q["executed"] for q in r["execution"]["queries"])
     assert "Potentially affected; performance impact is not established." in r["text"]
+
+
+@pytest.mark.parametrize("stage", ["job_query", "metric_query"])
+def test_router_plan_decides_which_source_queries_run(agent, stage):
+    agent.router_override = fixture_route(service.Intent(AT, AT), stages=("event_query", stage))
+    result, _ = agent.ask(Q)
+    response = result["result"]
+    assert response["status"] == "completed"
+    assert agent.model_stages == ["router", "event_query", stage]
+    assert [item["stage"] for item in response["execution"]["queries"]] == ["event_query", stage]
+    assert bool(response["event_correlation"]["topology"]) == (stage == "job_query")
 
 
 def test_paraphrased_correlation_is_routed_before_generic_caches(agent, monkeypatch):
@@ -350,11 +372,16 @@ def test_invalid_model_queries_are_repaired_once_then_blocked(agent, bad_stage, 
 def test_repaired_query_executes_exactly_as_generated(agent):
     accepted = []
 
-    def rewrite(stage, _facts, draft, prompt):
+    def rewrite(stage, facts, draft, prompt):
         if stage == "event_query":
             if "Validator rejected" not in prompt:
                 return {"query": {"bad": "body"}}
+            date_field = facts["fields"]["range"]["EventTimestamp"]
+            draft["query"]["sort"] = [{date_field: {"order": "desc"}}]
+            draft["query"]["_source"].reverse()
             accepted.append(draft["query"])
+        elif stage == "metric_query":
+            draft["query"] = draft["query"].replace('{location=', '{ location = ')
         return draft
 
     agent.rewrite_query = rewrite
@@ -362,6 +389,7 @@ def test_repaired_query_executes_exactly_as_generated(agent):
     assert result["status"] == "completed"
     assert len(accepted) == 1
     assert result["event_correlation"]["generated_queries"][0]["query"] == accepted[0] == agent.search.searches[0][1]
+    assert "{ location = " in agent.metric.queries[0][0]
 
 
 def test_end_to_end_uses_independently_configured_cluster_and_source_samples(monkeypatch, on):

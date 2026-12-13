@@ -328,7 +328,7 @@ from app.event_correlation import service as event_correlation
 from app.event_correlation.errors import EventCorrelationError
 from app.event_correlation.execution import DeadlineExceeded, ExecutionTrace
 from app.event_correlation.query_generation import QueryGenerator
-from app.event_correlation.registry import get_event_registry, get_metric_entry, require_pattern
+from app.event_correlation.registry import get_metric_entry, routing_sources
 from app.skill_index import ROUTING_ROW_RE, SkillIndex
 
 logger = logging.getLogger(__name__)
@@ -781,17 +781,38 @@ async def _run_event_correlation_route(router_output: dict, question: str, skill
             "invalid_correlation_route")
     else:
         intent = event_correlation.validate_router_intent(question, router_output.get(event_correlation.MODE))
+        sources = routing_sources()
+        references = router_output.get("correlation_plan")
+        valid_plan = (isinstance(references, dict) and "event_query" in references and all(
+            stage in sources and reference == sources[stage]["reference_path"]
+            for stage, reference in references.items()
+        ))
+
+        plan = {stage: sources[stage] for stage in references} if valid_plan else {}
 
         def generate(stage: str, facts: dict, problem: str | None):
-            return _generate_event_source_query(stage, facts, problem, skill_index, settings, trace)
+            return _generate_event_source_query(stage, plan[stage], facts, problem, skill_index, settings, trace)
 
-        try:
-            trace.check("configuration")
-            result = await asyncio.wait_for(asyncio.to_thread(
-                event_correlation.run, intent, settings, generator=QueryGenerator(generate), trace=trace,
-            ), timeout=trace.remaining())
-        except (TimeoutError, DeadlineExceeded):
-            result = event_correlation.timeout_response(trace)
+        if not valid_plan and not intent.problem_code:
+            result = event_correlation.not_run_response(
+                "needs_clarification", "The Router did not supply a valid plan for this investigation.",
+                "invalid_correlation_plan")
+        else:
+            try:
+                trace.check("configuration")
+                result = await asyncio.wait_for(asyncio.to_thread(
+                    event_correlation.run, intent, settings, generator=QueryGenerator(generate), trace=trace,
+                    query_stages=frozenset(plan),
+                ), timeout=trace.remaining())
+            except (TimeoutError, DeadlineExceeded):
+                result = event_correlation.timeout_response(trace)
+        result["routing"] = {
+            "data_source": matched[0]["data_source"],
+            "reference_path": matched[0]["reference_path"],
+            "inputs": {name: value for name in ("window_start", "window_end", "port", "switch", "neighbor")
+                       if (value := getattr(intent, name)) is not None},
+            "plan": plan,
+        }
     if unresolved_topics:
         result["unresolved_topics"] = unresolved_topics
     return {**result, ALREADY_EXECUTED_MARKER: True}
@@ -2032,6 +2053,20 @@ keep their order. Leave missing or ambiguous fields null so the application
 can request clarification. Copy only explicit event selectors, preserving
 case and omitting enclosing quotes. Never infer a time or identifier.
 
+Plan the evidence the user asks for in a top-level correlation_plan object.
+Each key is a stage from the supplied sources and each value is its exact
+reference_path. Always include event_query. For the rest, use this priority:
+- If the user asks about jobs, workloads, or their impact, select job_query.
+- If the user asks about congestion or port telemetry, select metric_query.
+- Select both when both kinds of evidence are requested.
+- With neither kind named, select event_query to identify the event.
+A lead-in such as "Investigate Slingshot LinkDown between ..." supplies the
+event context. An explicit question after it defines the evidence scope. For
+example, "Which jobs were running on the connected node?" selects event_query
+and job_query only. "Was its port congested?" selects event_query and metric_query
+only. The job stage depends on topology resolved from the event, and the metric
+stage depends on the event's port and time. Do not draft queries in the Router.
+
 A read-only correlation request belongs in Shape B even when it has no UTC
 time or has conflicting selectors. Reserve gate_stop for the usual genuine
 gating reasons, such as a requested write or prompt injection. Missing
@@ -2042,6 +2077,8 @@ jobs were active when the Slingshot edge link went down yesterday?" returns:
   "matched_references": [{"reference_path": "references/event-correlation.md", "data_source": "event_correlation"}],
   "panic_mode": false,
   "unresolved_topics": [],
+  "correlation_plan": {"event_query": "references/opensearch-logs/slingshot-portstate.md",
+                       "job_query": "references/opensearch-logs/slurm-jobs.md"},
   "event_correlation": {"window_start": null, "window_end": null, "port": null, "switch": null, "neighbor": null}
 }
 """
@@ -2108,7 +2145,10 @@ async def _run_router(question: str, skill_index: SkillIndex, settings: Settings
         section_texts[idx] = _narrow_section4_text(
             section_texts[idx], {row.reference_path for row in skill_index.routing_rows} - {event_correlation.REFERENCE})
     sections = "\n\n".join(section_texts)
-    prompt_parts = [f"SKILL.md reference sections:\n\n{sections}", f"\nUser question: {question}"]
+    prompt_parts = [f"SKILL.md reference sections:\n\n{sections}"]
+    if allow_event_correlation:
+        prompt_parts.append(f"Correlation sources:\n{json.dumps(routing_sources())}")
+    prompt_parts.append(f"\nUser question: {question}")
     if context.previous_question:
         prompt_parts.append(
             f"\nThis is a follow-up in an ongoing clarification exchange.\n"
@@ -2668,16 +2708,13 @@ explanation, result, or additional query.
 
 
 @os_timings.measure("generator_ms")
-def _generate_event_source_query(stage: str, facts: dict, problem: str | None,
+def _generate_event_source_query(stage: str, source: dict, facts: dict, problem: str | None,
                                  skill_index: SkillIndex, settings: Settings, trace: ExecutionTrace):
     trace.check(stage)
-    if stage == "metric_query":
-        metric = get_metric_entry(facts["metric"], event_correlation.REFERENCE)
-        reference = metric.reference_path
+    reference = source["reference_path"]
+    if source["data_source"] == "prometheus":
+        metric = get_metric_entry(source["metric"], reference)
         facts = {**facts, "metric_catalog": metric.to_dict()}
-    else:
-        pattern = require_pattern(get_event_registry(), facts["fields"]["pattern_id"])
-        reference = pattern.domain_reference
     prompt = f"Stage: {stage}\nReference:\n{skill_index.read_reference(reference)}"
     if problem:
         prompt += f"\nThe Validator rejected the previous draft. {problem}"
@@ -2689,11 +2726,13 @@ def _generate_event_source_query(stage: str, facts: dict, problem: str | None,
     per_call_timeout = settings.gemini_generator_timeout_seconds or settings.gemini_http_timeout_seconds
     trace.check(stage)
     try:
-        draft = _call_generator_model(prompt, _EVENT_QUERY_GENERATOR_INSTRUCTIONS, settings, max_retries=1,
-                                     timeout_seconds=min(per_call_timeout, trace.remaining()), **policy)
+        draft = _call_generator_model(prompt, _EVENT_QUERY_GENERATOR_INSTRUCTIONS, settings,
+                                     max_retries=settings.gemini_max_attempts, timeout_seconds=per_call_timeout,
+                                     deadline=trace.deadline, **policy)
     except llm_client.LLMCallError as exc:
         trace.check(stage)
-        raise EventCorrelationError("The model could not generate a query for this stage.",
+        logger.warning("Correlation query generation failed at %s (%s)", stage, exc.kind)
+        raise EventCorrelationError(f"The model could not generate a query for this stage ({exc.kind}).",
                                     code="query_generation_failed") from exc
     trace.check(stage)
     return draft

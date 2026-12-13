@@ -107,10 +107,11 @@ def _summary(d: dict) -> list[str]:
     mapping = (d["topology"] or {}).get("mapping")
     lines = [_kv("Event", f"{ev['PortState']} at {ev['EventTimestamp']}"),
              _kv("Switch / port", f"{ev['Switch']} / {ev['Port']}"),
-             _kv("Neighbor", ev["Neighbor"]),
-             _kv("Mapped node", f"{mapping['node_geoname']} ({mapping['slurm_node']})")]
-    if not d["jobs"]:
-        lines.append(_kv("Overlapping job", "none"))
+             _kv("Neighbor", ev["Neighbor"])]
+    if mapping:
+        lines.append(_kv("Mapped node", f"{mapping['node_geoname']} ({mapping['slurm_node']})"))
+        if not d["jobs"]:
+            lines.append(_kv("Overlapping job", "none"))
     for j in d["jobs"]:
         job = j["job"]
         outcome = ", ".join(p for p in (job["job_state"], f"exit code {job['exit_code']}" if job["exit_code"] else None)
@@ -118,7 +119,8 @@ def _summary(d: dict) -> list[str]:
         lines += [_kv("Overlapping job", f"{j['identity']['server_name']} / {j['identity']['job_id']}"),
                   _kv("Job interval", f"{job['start_time']} to {job['end_time']}"),
                   _kv("Job outcome", outcome)]
-    lines += _metric_lines(d)
+    if d["metric"]["sampling"]:
+        lines += _metric_lines(d)
     lines.append(_kv("Assessment", d["assessment"]["text"]))
     return lines
 

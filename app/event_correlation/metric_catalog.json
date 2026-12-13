@@ -5,7 +5,7 @@
     {
       "name": "congestion_rxcongestion_cassini_blockedpercentage",
       "type": "gauge",
-      "help": "Synthetic exercise series supplying individual Slingshot port congestion samples. Production units and semantics are unconfirmed.",
+      "help": "Individual Slingshot congestion samples scoped to the full port identifier. The source defines the units and semantics.",
       "unit": null,
       "keywords": ["slingshot", "linkdown", "same-port congestion", "cassini"],
       "category": "Fabric congestion",

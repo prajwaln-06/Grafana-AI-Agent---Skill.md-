@@ -3,6 +3,8 @@ document's example, plus small mapping responses). Not production data."""
 from __future__ import annotations
 
 from app.event_correlation import DatasetContext, TopologyMapping, TopologyResolution, TopologyStatus
+from app.event_correlation import service
+from app.event_correlation.metric_query import escape_label_value
 from app.event_correlation.local_adapter import LocalSearchAdapter
 from app.event_correlation.timeutil import parse_utc
 
@@ -106,3 +108,34 @@ def metric_sample(**over):
 def metric_adapter(samples=(), **kw):
     from app.event_correlation.local_metric_adapter import LocalMetricAdapter
     return LocalMetricAdapter(samples, **kw)
+
+
+def fixture_source_query(stage: str, facts: dict) -> dict:
+    """Return a fixture model response for tests of the query pipeline."""
+    if stage == "metric_query":
+        location = escape_label_value(facts["location"])
+        return {"query": f'{facts["metric"]}{{{facts["label"]}="{location}"}}[{facts["selector_window"]}]'}
+
+    fields = facts["fields"]
+    filters = [{"term": {fields["exact_match"][key]: value}} for key, value in facts["required_values"].items()]
+    dates = fields["range"]
+    if stage == "event_query":
+        sort = dates["EventTimestamp"]
+        filters.insert(0, {"range": {sort: {"gte": facts["window_start"], "lte": facts["window_end"]}}})
+    elif stage == "job_query":
+        sort = dates["start_time"]
+        filters.extend(({"range": {sort: {"lte": facts["event_time"]}}},
+                        {"range": {dates["end_time"]: {"gt": facts["event_time"]}}}))
+    else:
+        raise ValueError(f"Unexpected fixture stage {stage!r}")
+    return {"query": {"track_total_hits": True, "size": facts["size"], "_source": facts["projection"],
+                      "sort": [{sort: {"order": "asc"}}], "query": {"bool": {"filter": filters}}}}
+
+
+def fixture_route(intent: service.Intent, *, stages=("event_query", "job_query", "metric_query")) -> dict:
+    from app.event_correlation.registry import routing_sources
+
+    sources = routing_sources()
+    return {"matched_references": [{"reference_path": service.REFERENCE, "data_source": service.MODE}],
+            "correlation_plan": {stage: sources[stage]["reference_path"] for stage in stages},
+            service.MODE: {key: getattr(intent, key) for key in ("window_start", "window_end", "port", "switch", "neighbor")}}

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+import json
 import math
+import re
 from typing import Protocol
 
 from app import prometheus_client
@@ -95,7 +97,7 @@ class GeneratedMetricQuery:
                 "executed": self.executed}
 
 
-def build_metric_query(dataset: DatasetContext, event: SlingshotEvent) -> GeneratedMetricQuery:
+def _sample_window(dataset: DatasetContext, event: SlingshotEvent) -> tuple[datetime, datetime, datetime]:
     event.dataset.require_same(dataset, "event")
     # Round up to a storage tick. Two extra milliseconds keep the left-open selector below start.
     try:
@@ -103,7 +105,33 @@ def build_metric_query(dataset: DatasetContext, event: SlingshotEvent) -> Genera
         instant = end + timedelta(microseconds=(-end.microsecond) % 1000)
     except OverflowError as exc:
         raise MetricQueryError("the event time cannot be represented as a Prometheus sample window") from exc
+    return start, end, instant
+
+
+def build_metric_query(dataset: DatasetContext, event: SlingshotEvent) -> GeneratedMetricQuery:
+    start, end, instant = _sample_window(dataset, event)
     return GeneratedMetricQuery(build_promql(event.port), start, end, instant, dataset)
+
+
+_SAMPLE_SELECTOR = re.compile(
+    r'\s*(?P<metric>[a-zA-Z_:][a-zA-Z0-9_:]*)\s*\{\s*location\s*=\s*'
+    r'(?P<port>"(?:[^"\\\x00-\x1f]|\\["\\])*")\s*,?\s*\}\s*\[\s*'
+    r'(?P<window>\w+)\s*\]\s*'
+)
+
+
+def sample_selector_location(query: object) -> str | None:
+    """Return the port in a valid stored-sample selector."""
+    match = _SAMPLE_SELECTOR.fullmatch(query) if isinstance(query, str) else None
+    if match is None or match["metric"] != METRIC_NAME or match["window"] != SELECTOR_WINDOW:
+        return None
+    return json.loads(match["port"])
+
+
+def _check_sample_selector(query: object, port: str) -> str | None:
+    if sample_selector_location(query) != port:
+        return "Use the catalog metric, one exact location matcher, and the supplied raw sample range."
+    return None
 
 
 @dataclass(frozen=True)
@@ -208,13 +236,15 @@ def _parse_matrix(data, dataset: DatasetContext) -> dict:
 def fetch_metric(port: MetricPort, dataset: DatasetContext, event: SlingshotEvent, *,
                  generator: QueryGenerator | None = None) -> MetricFetchResult:
     try:
-        query = build_metric_query(dataset, event)
-        if generator is not None:
+        if generator is None:
+            query = build_metric_query(dataset, event)
+        else:
+            start, end, instant = _sample_window(dataset, event)
             promql = generator.generate(STAGE, {
                 "metric": METRIC_NAME, "label": "location", "location": event.port,
                 "selector_window": SELECTOR_WINDOW,
-            }, {"query": query.promql})
-            query = replace(query, promql=promql)
+            }, lambda draft: _check_sample_selector(draft, event.port))
+            query = GeneratedMetricQuery(promql, start, end, instant, dataset)
     except EventCorrelationError as exc:
         return MetricFetchResult(failure=StageFailure(STAGE, exc.code, str(exc)))
 
@@ -246,6 +276,7 @@ def fetch_metric(port: MetricPort, dataset: DatasetContext, event: SlingshotEven
         return fail("endpoint_error", f"Source sample response is malformed: {exc}")
 
     series, excluded = [], []
+    source_series = []
     considered = in_window = 0
     for key, points in sorted(parsed.items()):
         labels = dict(key)
@@ -253,7 +284,7 @@ def fetch_metric(port: MetricPort, dataset: DatasetContext, event: SlingshotEven
             reason = "location_mismatch" if labels["location"] != event.port else "metric_name_mismatch"
             excluded.append(MetricExclusion(key, reason))
             continue
-        kept = []
+        kept, source_points = [], []
         for instant, sample in sorted(points.items()):
             considered += 1
             comparison = metric_window_comparison(instant, event.event_timestamp)
@@ -261,13 +292,18 @@ def fetch_metric(port: MetricPort, dataset: DatasetContext, event: SlingshotEven
                 excluded.append(MetricExclusion(key, "outside_window", instant, sample.value))
                 continue
             in_window += 1
+            source_points.append({"timestamp": format_utc(instant), "value": sample.value})
             if is_elevated(sample.value):
                 kept.append(MetricEvidence(sample, comparison, elevated=True))
+        if source_points:
+            source_series.append({"labels": labels, "points": source_points})
         if kept:
             series.append(MetricSeriesEvidence(key, tuple(kept)))
     presence = "present_in_window" if in_window else "no_samples_in_window"
     sampling = {"timestamp_basis": BASIS_SAMPLE, "method": "instant_range_vector",
                 "selector_window": SELECTOR_WINDOW, "presence": presence, "samples_in_window": in_window,
                 "elevated_threshold": ELEVATED_THRESHOLD}
+    executed = execution(outcome.status, sampling)
+    executed.block["series"] = source_series
     return MetricFetchResult(series=tuple(series), exclusions=tuple(excluded), sampling=sampling,
-                             execution=execution(outcome.status, sampling), points_considered=considered)
+                             execution=executed, points_considered=considered)

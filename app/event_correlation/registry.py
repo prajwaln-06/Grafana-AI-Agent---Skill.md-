@@ -15,6 +15,7 @@ from pathlib import Path
 from app.catalog.loader import CatalogLoadError, load_catalog
 from app.catalog.schema import CatalogEntry, CatalogStatus
 from app.event_correlation.errors import EventCorrelationError
+from app.event_correlation.rules import METRIC_NAME
 from app.opensearch_catalog.registry import IndexRegistry, PatternEntry, RegistryError, load_registry
 
 EVENT_REGISTRY_PATH = Path(__file__).resolve().parent / "index_registry.json"
@@ -58,3 +59,22 @@ def get_metric_entry(name: str, reference: str) -> CatalogEntry:
         raise EventCorrelationError("The required metric is unavailable in the correlation catalog.",
                                     code="correlation_metric_unavailable")
     return metric
+
+
+@lru_cache(maxsize=1)
+def routing_sources() -> dict[str, dict]:
+    """Offer the Router registered sources and their skill references."""
+    registry = get_event_registry()
+    sources = {}
+    for stage, pattern_id in (("event_query", PORTSTATE_PATTERN_ID), ("job_query", JOBS_PATTERN_ID)):
+        entry = require_pattern(registry, pattern_id)
+        sources[stage] = {"data_source": "opensearch", "reference_path": entry.domain_reference,
+                          "index": entry.index_pattern, "description": entry.description}
+    try:
+        metric = load_catalog(METRIC_CATALOG_PATH).get(METRIC_NAME)
+    except CatalogLoadError:
+        return sources
+    if metric is not None and metric.status == CatalogStatus.APPROVED.value:
+        sources["metric_query"] = {"data_source": "prometheus", "reference_path": metric.reference_path,
+                                   "metric": metric.name, "description": metric.help}
+    return sources

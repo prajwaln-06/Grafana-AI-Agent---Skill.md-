@@ -4,10 +4,9 @@ Select this skill for a read-only investigation of a Slingshot edge link going d
 
 ## Evidence and dependencies
 
-1. Find one [Slingshot event](opensearch-logs/slingshot-portstate.md) using `EventTimestamp`, `PortType = edge`, `PortState = LinkDown`, and any explicit event selectors. A time window is inclusive. Ask for a narrower event selection when several distinct events match.
-2. Resolve the event `Neighbor` using the configured topology fixture and dataset scope at `EventTimestamp`. The fixture supplies the Slurm server and node geoname. A mapping is valid when `valid_from <= EventTimestamp < valid_until`. Require an unambiguous mapping.
-3. Query [Slurm job documents](opensearch-logs/slurm-jobs.md) using the resolved server, geoname, and the event instant. The evidence evaluator checks `start_time <= EventTimestamp < end_time`, deduplicates by `(server_name, job_id)`, and keeps the supporting documents.
-4. Retrieve stored samples for the selected event's full `Port` and evaluate `EventTimestamp - 5m <= sample_timestamp <= EventTimestamp` locally. The exercise marks a sample elevated at `value > 75`. Keep series separate and report missing samples as unknown congestion.
+- **Event query.** Select the [Slingshot port-state reference](opensearch-logs/slingshot-portstate.md) to identify one event using `EventTimestamp`, `PortType = edge`, `PortState = LinkDown`, and the explicit event selectors. A time window is inclusive. Ask for a narrower selection when several distinct events match.
+- **Workload evidence.** Select the [Slurm jobs reference](opensearch-logs/slurm-jobs.md) when the user asks about jobs or workload impact. The backend resolves the event's `Neighbor` to the Slurm server and node geoname using a mapping valid at `EventTimestamp`. Generate the job search using those values and the event time. The backend checks `start_time <= EventTimestamp < end_time` and deduplicates by `(server_name, job_id)`.
+- **Congestion evidence.** Select the metric reference below when the user asks about congestion. Generate the query from the event's full `Port` and the supplied catalog metric. The backend applies the inclusive five-minute window and the exercise threshold of `value > 75` to the stored samples.
 
 ## Metric query generation
 

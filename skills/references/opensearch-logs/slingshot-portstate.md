@@ -19,9 +19,8 @@ mapping discovery and the exact literals supplied for this stage.
 
 ## Event query generation
 
-Return an OpenSearch body with `track_total_hits: true`, the supplied `size`,
-`_source` set to the supplied `projection` in order, and
-`"sort": [{"<resolved EventTimestamp path>": {"order": "asc"}}]`. Use
+Use `track_total_hits: true`, the supplied hit limit, and the fields in the
+supplied source projection. Sort by the resolved `EventTimestamp` path. Use
 `"query": {"bool": {"filter": [...]}}`. Add one `term` clause for each
 supplied `required_values` entry using its resolved `exact_match` path.
 Add one `range` on the resolved `EventTimestamp` path with `gte: window_start`

@@ -97,8 +97,8 @@ contract outright.
 """
 from __future__ import annotations
 
-import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from app import time_utils
@@ -106,33 +106,11 @@ from app.catalog.schema import CatalogStatus
 from app.opensearch_catalog import timings as os_timings
 
 
-def validate_correlation_query(draft: object, expected: dict) -> str | None:
-    """Require the registered query shape and the exact filters for this evidence stage."""
+def validate_correlation_query(draft: object, check_query: Callable[[object], str | None]) -> str | None:
+    """Check the Generator response and apply the source's query rules."""
     if not isinstance(draft, dict) or set(draft) != {"query"}:
         return 'Return exactly one JSON object with a "query" key.'
-    query = draft["query"]
-    required = expected["query"]
-    if isinstance(required, str):
-        if not isinstance(query, str) or query != required:
-            return "Use the catalog metric, one exact location matcher, and the raw sample range selector."
-        return None
-    if not isinstance(query, dict) or set(query) != set(required):
-        return "Use the documented OpenSearch body keys."
-    if query["track_total_hits"] is not True or type(query["size"]) is not int or any(
-        query[key] != required[key] for key in ("size", "_source", "sort")
-    ):
-        return "Use exact hit counting, the supplied size, source projection, and ascending time sort."
-    clause = query["query"]
-    if (not isinstance(clause, dict) or set(clause) != {"bool"} or not isinstance(clause["bool"], dict)
-            or set(clause["bool"]) != {"filter"} or not isinstance(clause["bool"]["filter"], list)):
-        return "Use a bool query containing only a filter array."
-    filters = clause["bool"]["filter"]
-    required_filters = required["query"]["bool"]["filter"]
-    if len(filters) != len(required_filters) or sorted(json.dumps(f, sort_keys=True) for f in filters) != sorted(
-        json.dumps(f, sort_keys=True) for f in required_filters
-    ):
-        return "Use every required term and range predicate with its exact field, bound, and value."
-    return None
+    return check_query(draft["query"])
 
 # ---- public result type -------------------------------------------------------
 

@@ -1,6 +1,6 @@
 # Slingshot LinkDown correlation
 
-This opt-in workflow selects a Slingshot edge-port LinkDown, resolves its neighbor through a time-valid topology fixture, finds overlapping Slurm jobs, and checks stored congestion samples for that port. A matched job is potentially affected. The event and telemetry leave failure, slowdown, and causation unestablished.
+This opt-in workflow selects a Slingshot edge-port LinkDown. For workload questions it resolves the neighbor through a time-valid topology mapping and finds overlapping Slurm jobs. For congestion questions it checks stored samples for the event's port. A matched job is potentially affected. The event and telemetry leave failure, slowdown, and causation unestablished.
 
 ## Configuration
 
@@ -14,19 +14,19 @@ This opt-in workflow selects a Slingshot edge-port LinkDown, resolves its neighb
 | OPENSEARCH_URL and PROMETHEUS_URL | Existing HTTP endpoints. OpenSearch also uses OPENSEARCH_AUTH_USERNAME and OPENSEARCH_AUTH_PASSWORD when supplied. |
 | PIPELINE_TIMEOUT_SECONDS | Overall time budget for routing, generation, and correlation execution. Per-call timeouts for stage generation and source requests fit within the remaining budget. |
 
-Point each URL at the intended single-cluster dataset and set its source assertion independently. An assertion is deployment metadata. The response records its provenance as operator_assertion with backend_observed false. If either scope is missing or differs from the requested scope, no source is contacted. The correlation queries carry no cluster field or label. Changing only EVENT_CORRELATION_CLUSTER cannot relabel evidence. Update the endpoint and its assertion together when moving a deployment.
+Point each URL at the intended single-cluster dataset and set its source assertion independently. An assertion is deployment metadata. The response records its provenance as operator_assertion with backend_observed false. Before querying, the backend checks that every source selected by the Router asserts the requested cluster. The correlation queries carry no cluster field or label. Update the endpoint and its assertion together when moving a deployment.
 
 The old evaluation-step and scrape-interval settings are obsolete. Source samples are read directly. The workflow checks feature configuration on an eligible request before opening either source.
 
-The topology fixture can be an array or an object with a mappings array. Each mapping needs cluster, neighbor, node_geoname, slurm_node, slurm_server, valid_from, and valid_until. Its validity is checked at EventTimestamp using an inclusive start and exclusive end.
+The topology file can be an array or an object with a mappings array. Each mapping needs cluster, neighbor, node_geoname, slurm_node, slurm_server, valid_from, and valid_until. Its validity is checked at EventTimestamp using an inclusive start and exclusive end.
 
 ## Asking a question
 
 Use an investigation such as:
 
-- Which jobs were running during the Slingshot LinkDown at 2026-07-21T18:15:00Z, and was there congestion?
-- Investigate the Slingshot LinkDown on port 'x1000c1r3j100p0' at 2026-07-21T18:15:00Z on switch x1000c1r3b0.
-- When the Slingshot edge link went down between 2026-07-21T18:10:00Z and 2026-07-21T18:20:00Z, which jobs were active for neighbor x1000c1s0b0n1h0?
+- Which jobs were running during the Slingshot LinkDown at `<UTC event time>`, and was there congestion?
+- Investigate the Slingshot LinkDown on port `<full port>` at `<UTC event time>` on switch `<switch>`.
+- Which jobs were active for neighbor `<neighbor>` when the Slingshot edge link went down between `<UTC start>` and `<UTC end>`?
 
 One ISO-8601 UTC timestamp ending in Z selects an exact EventTimestamp. Two select an inclusive search window. Use one exact identifier per port, switch, or neighbor selector. Single and double quotes are accepted. Malformed or conflicting explicit selectors return needs_clarification before source calls. If the search returns several distinct events, submit a new full question with the intended timestamp and selectors.
 
@@ -34,9 +34,9 @@ One ISO-8601 UTC timestamp ending in Z selects an exact EventTimestamp. Two sele
 
 For a normal question such as “How much memory is available?”, the Router selects the Node Exporter memory reference. The Generator uses the metric catalog and discovered labels to write an instant PromQL query. The Validator checks the query contract and the executor fetches the result from Prometheus. A normal OpenSearch read follows the same sequence with the index registry, live mapping, and DSL guard.
 
-The shared Router selects the correlation skill and proposes the event time and selectors. The pipeline checks each proposed value against the question before querying any source. With correlation enabled, the Router runs before ordinary query caches so that a cached log listing cannot answer a correlation request. An ordinary single-source read can still use its datasource's caches after routing.
+The shared Router selects the correlation skill, proposes the event time and selectors, and returns a source plan. The plan identifies the event reference and the evidence the question asks for. A question about both workload and congestion selects the Slurm and Prometheus references. The pipeline checks the proposed inputs and registered source references before querying. With correlation enabled, routing precedes ordinary cache lookup.
 
-The Generator gets one source stage at a time. It uses the correlation OpenSearch registry and live field mappings for event and job queries, and the correlation metric catalog for the stored-sample query. The Validator checks the exact stage predicates and limits before execution. A rejected draft gets one repair attempt. Repeated rejection stops the stage with `query_validation_failed`; the backend never receives the rejected draft.
+The Generator gets one source stage at a time, using the reference selected by the Router. It gets live field mappings for the OpenSearch stages and the metric catalog entry for Prometheus. Gemini writes the query body. The Validator checks the required filters, bounds, and shape without constructing a second query body. A rejected draft gets one repair attempt. Repeated rejection stops the stage with `query_validation_failed` before the rejected query reaches the backend.
 
 Each next stage uses the evidence established by the previous stages. OpenSearch must identify one event before the configured topology can resolve its neighbor. The job query uses the resolved server and geoname. The metric query uses the exact port from the selected event. The evaluator rechecks the retrieved records and computes the assessment from the verified evidence.
 
@@ -47,12 +47,12 @@ OpenSearch matches PortType edge and PortState LinkDown using EventTimestamp. Th
 The workflow sends an instant request to GET /api/v1/query.
 
 ~~~promql
-congestion_rxcongestion_cassini_blockedpercentage{location="x1000c1r3j100p0"}[5m2ms]
+congestion_rxcongestion_cassini_blockedpercentage{location="x1000c4r1j24p1"}[5m2ms]
 ~~~
 
 The response matrix contains individual stored timestamps and values. Prometheus range selectors exclude their left boundary and store timestamps at millisecond precision. The workflow rounds the query instant up to the next millisecond when necessary and extends the selector by two milliseconds. Python then retains exactly EventTimestamp - 5 minutes <= sample_timestamp <= EventTimestamp and sample_value > 75. It retains the source label set, folds repeated identical samples by series and source timestamp, and rejects conflicting values at the same timestamp. Series remain distinct under the existing display redaction policy.
 
-The result reports present_in_window when a matching series has stored samples in the exact interval. If none exceed 75, it says so. When no matching samples are returned for the window, congestion and the broader existence of a series are unknown. Malformed matrices, incompatible formats, warnings, and timeouts fail the metric stage. There is no evaluation-time fallback.
+The `metric_query` execution includes the in-window source points grouped by label set. `metric.series` contains the observations that exceeded 75. The result reports `present_in_window` when a matching series has stored samples in the exact interval. When no matching samples are returned for the window, congestion and the broader existence of a series are unknown. Malformed matrices, incompatible formats, warnings, and timeouts fail the metric stage. There is no evaluation-time fallback.
 
 ## Execution and deadlines
 
@@ -60,4 +60,4 @@ The result includes generated queries and the execution status of each stage. Th
 
 An overall deadline returns HTTP 504 with its structured result, timed-out stage, and audit history. An already running blocking request can outlast the deadline. The workflow closes the trace and prevents that operation from advancing to a later stage or publishing a finished result.
 
-Run the [correlation demo test](CORRELATION_DEMO_TEST.md) for the reproducible fixture checks and the manual Gemini questions.
+The [correlation demo test](CORRELATION_DEMO_TEST.md) runs the seven Gemini questions against simulator-generated records in OpenSearch and samples scraped by Prometheus.

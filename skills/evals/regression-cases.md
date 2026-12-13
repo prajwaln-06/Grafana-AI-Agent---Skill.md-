@@ -703,12 +703,12 @@ even though it isn't literally `"now"`.
 
 ## Slingshot LinkDown correlation
 
-For the checked-in synthetic fixtures with correlation enabled:
+Run the [simulator demo](../../docs/CORRELATION_DEMO_TEST.md) to generate the exact questions with current simulator ports and timestamps.
 
-| Input | Expected |
+| Case | Expected |
 | --- | --- |
-| Which jobs were running when the Slingshot edge link on port x1000c1r3j100p0 went down at 2026-07-21T18:15:00Z, and was its port congested? | One validated event query, one job query with the resolved server and geoname, and one same-port sample query. Job `38646` overlapped. Sample `100` at `18:14:00Z` exceeded the exercise threshold. |
-| Investigate Slingshot LinkDown on port x1000c1r3j101p0 at 2026-07-21T18:15:00Z. | Samples are present. Exactly `75` is below the strict elevation criterion. |
-| Investigate Slingshot LinkDown on port x1000c1r3j199p0 at 2026-07-21T18:15:00Z. | `no_event`. No dependent source queries. |
-| Investigate yesterday's Slingshot edge LinkDown and check the jobs. | `needs_input`. Ask for an explicit UTC event time. No source requests. |
+| Investigate the elevated port at the event time. | One validated event query, one job query using the mapped server and geoname, and one same-port sample query. The overlapping job and elevated samples are returned. |
+| Investigate the threshold port at the event time. | Samples at exactly `75` are present and the elevated series is empty. |
+| Investigate an absent port at the event time. | `no_event`. The workflow stops after the event search. |
+| Investigate yesterday's Slingshot edge LinkDown and check the jobs. | `needs_input`. Ask for an explicit UTC event time before querying a datasource. |
 | List controller LinkStatus Down logs from the last hour. | Ordinary OpenSearch routing. |

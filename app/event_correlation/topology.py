@@ -1,11 +1,8 @@
-"""Topology fixture loading and deterministic, time-valid lookup.
+"""Topology mapping loading and deterministic, time-valid lookup.
 
-The mapping is a synthetic fixture (not a production index). A mapping applies to
-an event when its cluster equals the dataset cluster, its `neighbor` equals the
-event's `Neighbor` exactly, and `valid_from <= EventTimestamp < valid_until`.
-
-The document's illustration that removing `h0` from a Neighbor yields a geoname is
-deliberately NOT used: resolution always goes through the fixture.
+A configured mapping applies when its cluster equals the dataset cluster, its
+neighbor equals the event's Neighbor exactly, and
+valid_from <= EventTimestamp < valid_until.
 """
 from __future__ import annotations
 

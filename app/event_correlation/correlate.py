@@ -17,8 +17,8 @@ Outcomes (`CorrelationStatus`):
   STAGE_FAILED         a source failed, was incomplete or malformed; findings from stages that did
                        complete are WITHHELD, never presented as a partial correlation
 
-The metric stage needs only the event, but it still runs after the topology and job stages: the
-correlation answers both questions together, and a run that stopped early reports that it did.
+The selected event anchors every plan. Workload evidence requires topology. Same-port
+metric evidence can run from the event alone.
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from app.event_correlation import metric_query as mq
 from app.event_correlation.errors import EventCorrelationError
 from app.event_correlation.execution import ExecutionTrace
 from app.event_correlation.event_query import EventRequest, EventSelectionStatus, fetch_events, select_event
-from app.event_correlation.job_query import DEFAULT_MAX_JOB_DOCUMENTS, fetch_jobs
+from app.event_correlation.job_query import DEFAULT_MAX_JOB_DOCUMENTS, JobFetchResult, fetch_jobs
 from app.event_correlation.models import (
     CorrelationResult, CorrelationStatus, JobEvidence, MetricEvidence, SlingshotEvent, StageFailure, StageRecord,
     TopologyResolution, TopologyStatus,
@@ -45,6 +45,7 @@ TOPOLOGY_STAGE = "topology_lookup"
 JOB_STAGE = "job_query"
 METRIC_STAGE = "metric_query"
 STAGES = (EVENT_STAGE, TOPOLOGY_STAGE, JOB_STAGE, METRIC_STAGE)
+SOURCE_STAGES = frozenset((EVENT_STAGE, JOB_STAGE, METRIC_STAGE))
 
 # ---- fixed wording (the document's limitations, stated once) -------------------------
 
@@ -59,16 +60,16 @@ LIMIT_SUCCESS = ("A successful job outcome (for example COMPLETED with exit code
                  "slowdown occurred.")
 LIMIT_BACKEND_SCOPE = ("Dataset scope comes from deployment-owned source assertions. "
                        "The backends do not independently report that scope.")
-LIMIT_METRIC_MEANING = ("The metric's exact meaning, deployed labels, units and aggregation semantics are "
-                        "unconfirmed; the threshold, window and values are synthetic.")
+LIMIT_METRIC_MEANING = ("The threshold and window are investigation rules applied to the stored source samples. "
+                        "Metric units and aggregation semantics depend on the deployment.")
 
 ASSUMPTIONS = (
-    "All data is synthetic. Cluster scope is dataset metadata; no `cluster` field or label is read or invented.",
+    "Cluster scope is configured for each data source using deployment metadata.",
     "Event time is EventTimestamp, not @timestamp. Only edge-port LinkDown records are considered (case-sensitive).",
-    "The topology mapping is a synthetic fixture, valid when valid_from <= EventTimestamp < valid_until; the "
-    "Neighbor is never converted to a node by string manipulation.",
+    "The configured topology mapping supplies the explicit Neighbor-to-node relationship and applies when "
+    "valid_from <= EventTimestamp < valid_until.",
     "A job overlaps the event if start_time <= EventTimestamp < end_time, matched on the mapped server_name and "
-    "geoname. Job identity for this synthetic dataset is (server_name, job_id); the documents of one job are kept.",
+    "geoname. Job identity is (server_name, job_id). The documents of one job are kept.",
     f"A metric sample is elevated if its value is strictly greater than {ELEVATED_THRESHOLD} (exercise threshold). "
     "It is associated with the event if its location equals the event's complete Port and its timestamp is within "
     "five minutes before, or at, the event (both bounds inclusive). The metric's switch label is not equated with "
@@ -133,21 +134,24 @@ class _Run:
         self.executions.append({"stage": stage, "executed": execution.query.executed, **execution.block})
 
 
-def correlate(search_port: SearchPort, metric_port: mq.MetricPort, topology: TopologyFixture,
+def correlate(search_port: SearchPort, metric_port: mq.MetricPort | None, topology: TopologyFixture | None,
               request: EventRequest, *, registry: IndexRegistry | None = None,
               trace: ExecutionTrace | None = None,
               generator: QueryGenerator | None = None,
+              query_stages: frozenset[str] = SOURCE_STAGES,
               max_job_documents: int = DEFAULT_MAX_JOB_DOCUMENTS) -> CorrelationResult:
     """Run the whole workflow for one request and return the structured result. Source problems never
     raise; they become STAGE_FAILED. Programming errors are not hidden."""
     dataset = request.dataset
     run = _Run(request, [], [], [])
+    planned = query_stages | ({TOPOLOGY_STAGE} if JOB_STAGE in query_stages else set())
 
     def finish(status: CorrelationStatus, message: str, **kw) -> CorrelationResult:
         # Stages that never ran are listed, so a reader can see where the run stopped.
         ran = {s.stage for s in run.stages}
         stages = tuple(run.stages) + tuple(
-            StageRecord(s, "not_run", "an earlier stage did not complete") for s in STAGES if s not in ran)
+            StageRecord(s, "not_run", "an earlier stage did not complete" if s in planned else "outside the query plan")
+            for s in STAGES if s not in ran)
         return CorrelationResult(status=status.value, dataset=dataset, message=message,
                                  generated_queries=tuple(run.queries), executions=tuple(run.executions),
                                  stages=stages, assumptions=ASSUMPTIONS, **kw)
@@ -186,63 +190,80 @@ def correlate(search_port: SearchPort, metric_port: mq.MetricPort, topology: Top
     event: SlingshotEvent = selection.event
     run.stages.append(StageRecord(EVENT_STAGE, "completed", selection.message, None, executed))
 
-    # -- 2. topology -----------------------------------------------------------------
-    if trace is not None:
-        trace.check(TOPOLOGY_STAGE)
-    try:
-        resolution: TopologyResolution = topology.resolve(dataset, event.neighbor, event.event_timestamp)
-    except EventCorrelationError as exc:
-        return failed(StageFailure(TOPOLOGY_STAGE, exc.code, str(exc)), None, event=event, **common)
-    run.executions.append({"stage": TOPOLOGY_STAGE, "executed": None, "execution_status": resolution.status.value,
-                           "source": "topology fixture (synthetic, local)",
-                           "resolved_time_range": {"instant": format_utc(event.event_timestamp)}})
-    if resolution.status is not TopologyStatus.RESOLVED:
-        run.stages.append(StageRecord(TOPOLOGY_STAGE, "unresolved", resolution.message, resolution.status.value, None))
-        return finish(CorrelationStatus.TOPOLOGY_UNRESOLVED,
-                      f"Topology resolution could not be completed ({resolution.status.value}): {resolution.message} "
-                      "No mapping was assumed, so no jobs were queried.",
-                      event=event, topology=resolution, limitations=(LIMIT_LINKDOWN,), **common)
-    run.stages.append(StageRecord(TOPOLOGY_STAGE, "completed", resolution.message, None, None))
+    resolution: TopologyResolution | None = None
+    job_result = JobFetchResult(failure=None)
+    if JOB_STAGE in planned:
+        if trace is not None:
+            trace.check(TOPOLOGY_STAGE)
+        if topology is None:
+            return failed(StageFailure(TOPOLOGY_STAGE, "topology_not_configured", "Configure a topology mapping."),
+                          None, event=event, **common)
+        try:
+            resolution = topology.resolve(dataset, event.neighbor, event.event_timestamp)
+        except EventCorrelationError as exc:
+            return failed(StageFailure(TOPOLOGY_STAGE, exc.code, str(exc)), None, event=event, **common)
+        run.executions.append({"stage": TOPOLOGY_STAGE, "executed": None, "execution_status": resolution.status.value,
+                               "source": "configured topology mapping (local)",
+                               "resolved_time_range": {"instant": format_utc(event.event_timestamp)}})
+        if resolution.status is not TopologyStatus.RESOLVED:
+            run.stages.append(StageRecord(TOPOLOGY_STAGE, "unresolved", resolution.message, resolution.status.value, None))
+            return finish(CorrelationStatus.TOPOLOGY_UNRESOLVED,
+                          f"Topology resolution could not be completed ({resolution.status.value}): {resolution.message} "
+                          "No mapping was assumed, so no jobs were queried.",
+                          event=event, topology=resolution, limitations=(LIMIT_LINKDOWN,), **common)
+        run.stages.append(StageRecord(TOPOLOGY_STAGE, "completed", resolution.message, None, None))
+        if trace is not None:
+            trace.check(JOB_STAGE)
+        try:
+            job_result = fetch_jobs(search_port, dataset, event, resolution, registry=registry,
+                                    max_documents=max_job_documents, generator=generator)
+        except (EventCorrelationError, RegistryError) as exc:
+            return failed(StageFailure(JOB_STAGE, getattr(exc, "code", "registry_error"), str(exc)), False,
+                          event=event, topology=resolution, **common)
+        run.record_execution(JOB_STAGE, job_result.execution)
+        executed = bool(job_result.execution and job_result.execution.query.executed)
+        if not job_result.ok:
+            return failed(job_result.failure, executed, event=event, topology=resolution, **common)
+        run.stages.append(StageRecord(
+            JOB_STAGE, "completed" if job_result.jobs else "completed_empty",
+            f"{len(job_result.jobs)} overlapping job(s) from {job_result.documents_considered} document(s)", None, executed))
 
-    # -- 3. jobs ---------------------------------------------------------------------
-    if trace is not None:
-        trace.check(JOB_STAGE)
-    try:
-        job_result = fetch_jobs(search_port, dataset, event, resolution, registry=registry,
-                                max_documents=max_job_documents, generator=generator)
-    except (EventCorrelationError, RegistryError) as exc:
-        return failed(StageFailure(JOB_STAGE, getattr(exc, "code", "registry_error"), str(exc)), False,
-                      event=event, topology=resolution, **common)
-    run.record_execution(JOB_STAGE, job_result.execution)
-    executed = bool(job_result.execution and job_result.execution.query.executed)
-    if not job_result.ok:
-        return failed(job_result.failure, executed, event=event, topology=resolution, **common)
-    run.stages.append(StageRecord(
-        JOB_STAGE, "completed" if job_result.jobs else "completed_empty",
-        f"{len(job_result.jobs)} overlapping job(s) from {job_result.documents_considered} document(s)", None, executed))
+    metric_result = mq.MetricFetchResult()
+    if METRIC_STAGE in planned:
+        if trace is not None:
+            trace.check(METRIC_STAGE)
+        if metric_port is None:
+            return failed(StageFailure(METRIC_STAGE, "metric_not_configured", "Configure the Prometheus source."),
+                          False, event=event, topology=resolution, **common)
+        try:
+            metric_result = mq.fetch_metric(metric_port, dataset, event, generator=generator)
+        except EventCorrelationError as exc:
+            return failed(StageFailure(METRIC_STAGE, exc.code, str(exc)), False, event=event, topology=resolution, **common)
+        run.record_execution(METRIC_STAGE, metric_result.execution)
+        executed = bool(metric_result.execution and metric_result.execution.query.executed)
+        if not metric_result.ok:
+            return failed(metric_result.failure, executed, event=event, topology=resolution, **common)
+        run.stages.append(StageRecord(
+            METRIC_STAGE, "completed" if metric_result.evidence else "completed_empty",
+            f"{len(metric_result.evidence)} elevated source sample(s) in {len(metric_result.series)} series", None, executed))
 
-    # -- 4. metric -------------------------------------------------------------------
-    if trace is not None:
-        trace.check(METRIC_STAGE)
-    try:
-        metric_result = mq.fetch_metric(metric_port, dataset, event, generator=generator)
-    except EventCorrelationError as exc:
-        return failed(StageFailure(METRIC_STAGE, exc.code, str(exc)), False, event=event, topology=resolution, **common)
-    run.record_execution(METRIC_STAGE, metric_result.execution)
-    executed = bool(metric_result.execution and metric_result.execution.query.executed)
-    if not metric_result.ok:
-        # The job stage did complete, but its findings are withheld: a partial correlation is not presented.
-        return failed(metric_result.failure, executed, event=event, topology=resolution, **common)
-    run.stages.append(StageRecord(
-        METRIC_STAGE, "completed" if metric_result.evidence else "completed_empty",
-        f"{len(metric_result.evidence)} elevated source sample(s) in {len(metric_result.series)} series", None, executed))
-
-    # -- 5. assess -------------------------------------------------------------------
-    if trace is not None:
-        trace.check(METRIC_STAGE)
-    code, text = assess(job_result.jobs, metric_result.evidence, presence=metric_result.sampling["presence"])
+    if JOB_STAGE in planned and METRIC_STAGE in planned:
+        code, text = assess(job_result.jobs, metric_result.evidence, presence=metric_result.sampling["presence"])
+    elif JOB_STAGE in planned:
+        code, text = (("potentially_affected", ASSESSMENT_AFFECTED) if job_result.jobs else
+                      ("no_overlapping_job", "No overlapping Slurm job was found for the mapped node."))
+    elif METRIC_STAGE in planned:
+        if metric_result.evidence:
+            code, text = "elevated_congestion", f"Same-port samples exceeded {ELEVATED_THRESHOLD} in the window."
+        elif metric_result.sampling["presence"] == "present_in_window":
+            code, text = "no_elevated_congestion", f"No source sample in the window exceeded {ELEVATED_THRESHOLD}."
+        else:
+            code, text = "congestion_unknown", "No source samples were returned for this port in the window."
+    else:
+        code, text = "event_selected", selection.message
     return finish(CorrelationStatus.COMPLETED, text, event=event, topology=resolution, jobs=job_result.jobs,
                   metric_evidence=metric_result.evidence, metric_series=metric_result.series,
                   metric_exclusions=metric_result.exclusions, job_exclusions=job_result.exclusions,
                   assessment_code=code, assessment=text, limitations=_limitations(job_result.jobs),
-                  metric_basis=mq.BASIS_SAMPLE, metric_sampling=metric_result.sampling, **common)
+                  metric_basis=mq.BASIS_SAMPLE if metric_result.execution else None,
+                  metric_sampling=metric_result.sampling, **common)

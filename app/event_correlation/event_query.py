@@ -7,7 +7,7 @@ The event time is `EventTimestamp`; `@timestamp` is never used for it.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 
@@ -18,7 +18,7 @@ from app.event_correlation.models import EDGE_PORT_TYPE, LINK_DOWN_STATE, Slings
 from app.event_correlation.query_generation import QueryGenerator
 from app.event_correlation.registry import PORTSTATE_PATTERN_ID, get_event_registry, require_pattern
 from app.event_correlation.schema import SLINGSHOT_PORTSTATE
-from app.event_correlation.search import GeneratedQuery, SearchExecution, SearchPort, run_search
+from app.event_correlation.search import GeneratedQuery, SearchExecution, SearchPort, check_evidence_filters, run_search
 from app.event_correlation.timeutil import format_utc, parse_utc
 from app.opensearch_catalog.registry import IndexRegistry, PatternEntry
 
@@ -57,10 +57,14 @@ class EventRequest:
         return cls(dataset, start, end, port, neighbor, max_events, switch)
 
 
-def build_event_query(request: EventRequest, fields: PhysicalFields, entry: PatternEntry) -> GeneratedQuery:
+def _check_window(request: EventRequest, entry: PatternEntry) -> None:
     window = request.window_end - request.window_start
     if window.total_seconds() > entry.max_window_seconds:
         raise EventQueryError(f"the window is longer than the allowed {entry.max_window}; it was not shortened")
+
+
+def build_event_query(request: EventRequest, fields: PhysicalFields, entry: PatternEntry) -> GeneratedQuery:
+    _check_window(request, entry)
     ts = fields.date("EventTimestamp")
     filters: list[dict] = [
         {"term": {fields.exact("PortType"): EDGE_PORT_TYPE}},
@@ -115,15 +119,23 @@ def fetch_events(port: SearchPort, request: EventRequest, *, registry: IndexRegi
                                                        ("Neighbor", request.neighbor)) if value is not None}
         exact = ("PortType", "PortState", *selectors)
         fields = fetch_physical_fields(port, SLINGSHOT_PORTSTATE, entry, exact=exact, dates=DATE_FIELDS)
-        query = build_event_query(request, fields, entry)
-        if generator is not None:
+        if generator is None:
+            query = build_event_query(request, fields, entry)
+        else:
+            _check_window(request, entry)
+            values = {"PortType": EDGE_PORT_TYPE, "PortState": LINK_DOWN_STATE, **selectors}
+            start, end = format_utc(request.window_start), format_utc(request.window_end)
             body = generator.generate(STAGE, {
                 "index": entry.index_pattern, "fields": fields.as_dict(),
-                "required_values": {"PortType": EDGE_PORT_TYPE, "PortState": LINK_DOWN_STATE, **selectors},
-                "window_start": format_utc(request.window_start), "window_end": format_utc(request.window_end),
+                "required_values": values, "window_start": start, "window_end": end,
                 "projection": entry.output_projection, "size": request.max_events,
-            }, {"query": query.body})
-            query = replace(query, body=body)
+            }, lambda draft: check_evidence_filters(
+                draft, entry, fields=fields, max_size=request.max_events,
+                terms={fields.exact(name): value for name, value in values.items()},
+                ranges={fields.date("EventTimestamp"): {"gte": start, "lte": end}},
+            ))
+            query = GeneratedQuery(STAGE, entry.pattern_id, entry.index_pattern, body, request.dataset,
+                                   "Find edge-port LinkDown events by occurrence time")
     except EventCorrelationError as exc:
         return fail(exc.code, str(exc))
 

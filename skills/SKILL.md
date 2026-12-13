@@ -1045,9 +1045,15 @@ Treat jobs and telemetry for the selected link event as parts of the same
 investigation. List unrelated questions or unsupported extra constraints in
 `unresolved_topics` so the response accounts for them.
 
-The Generator receives one evidence stage at a time. The Validator checks its
-query against the registered index or catalog metric, live-resolved OpenSearch
-field paths, and the event or topology values already verified by the executor.
+Use the supplied correlation source metadata to build `correlation_plan`.
+Always select the event reference. Select the Slurm reference for workload
+evidence, the metric reference for port congestion, or both for a combined
+investigation. The next stage receives the selected event and any required
+topology evidence when those become available.
+
+The Generator writes one source query at a time from the Router's selected
+reference. The Validator checks the draft's meaning against registered sources,
+live-resolved fields, and verified evidence values.
 The executor reads the sources and computes event selection, topology validity,
 job overlap, and sample evidence. A required stage failure stops the investigation.
 

@@ -128,7 +128,7 @@ TOPOLOGY_FIELDS = ("cluster", "neighbor", "node_geoname", "slurm_node", "slurm_s
 
 @dataclass(frozen=True)
 class TopologyMapping:
-    """One row of the synthetic topology fixture."""
+    """One row of the configured topology mapping."""
     cluster: str
     neighbor: str
     node_geoname: str
@@ -229,7 +229,7 @@ class SlurmJob:
 
     @property
     def identity(self) -> tuple[str, str]:
-        """Job identity for this synthetic dataset: `(server_name, job_id)`."""
+        """Job identity within the dataset, expressed as (server_name, job_id)."""
         return (self.server_name, self.job_id)
 
     def as_dict(self) -> dict:

@@ -22,9 +22,8 @@ topology mapping.
 
 ## Job query generation
 
-Return an OpenSearch body with `track_total_hits: true`, the supplied `size`,
-`_source` set to the supplied `projection` in order, and
-`"sort": [{"<resolved start_time path>": {"order": "asc"}}]`. Use `"query": {"bool": {"filter": [...]}}`
+Use `track_total_hits: true`, the supplied hit limit, and the fields in the
+supplied source projection. Sort by the resolved `start_time` path. Use `"query": {"bool": {"filter": [...]}}`
 with one `term` per supplied `required_values` entry using its resolved
 `exact_match` path. Add two `range` clauses using the resolved date fields:
 `start_time` with `lte: event_time` and `end_time` with `gt: event_time`.

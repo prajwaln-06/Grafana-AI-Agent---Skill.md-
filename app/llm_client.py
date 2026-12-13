@@ -27,10 +27,14 @@ _model_routes: dict[tuple, _ModelRoute] = {}
 class LLMCallError(Exception):
     """Gemini returned a permanent failure or exhausted the allowed attempts."""
 
+    def __init__(self, message: str, *, kind: str = "provider_error"):
+        super().__init__(message)
+        self.kind = kind
+
 
 class LLMRateLimitError(LLMCallError):
     def __init__(self, retry_after: float | None):
-        super().__init__("Gemini request quota exhausted")
+        super().__init__("Gemini request quota exhausted", kind="rate_limited")
         self.retry_after = retry_after
 
 
@@ -65,7 +69,8 @@ class _ModelRoute:
 
 def call_llm_json(prompt: str, system_instruction: str, api_key: str, model: str,
                   max_retries: int | None = None, *, thinking_budget: int | None = None,
-                  max_output_tokens: int | None = None, timeout_seconds: float | None = None) -> LLMResponse:
+                  max_output_tokens: int | None = None, timeout_seconds: float | None = None,
+                  deadline: float | None = None) -> LLMResponse:
     """Send the original prompt and parse JSON, with bounded retries."""
     settings = get_gemini_transport_settings()
     attempts = settings.gemini_max_attempts if max_retries is None else max_retries
@@ -74,13 +79,20 @@ def call_llm_json(prompt: str, system_instruction: str, api_key: str, model: str
     transport_retries = 0
     attempt = 0
     for attempt in range(1, attempts + 1):
+        attempt_timeout = timeout_seconds
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining < 0.001:
+                break
+            attempt_timeout = min(remaining, timeout_seconds or settings.gemini_http_timeout_seconds)
+        delay = None
         try:
             text = _call_gemini_once(
                 prompt, system_instruction, api_key, model, settings.gemini_http_timeout_seconds,
-                thinking_budget=thinking_budget, max_output_tokens=max_output_tokens, timeout_seconds=timeout_seconds)
+                thinking_budget=thinking_budget, max_output_tokens=max_output_tokens, timeout_seconds=attempt_timeout)
             return LLMResponse(text=text, parsed=_parse_json_response(text))
         except _PermanentError as exc:
-            raise LLMCallError(f"LLM call failed with a non-retryable error: {exc}") from exc
+            raise LLMCallError(f"LLM call failed with a non-retryable error: {exc}", kind="permanent_provider_error") from exc
         except json.JSONDecodeError as exc:
             last_error = exc
             if parse_retry_used:
@@ -93,7 +105,9 @@ def call_llm_json(prompt: str, system_instruction: str, api_key: str, model: str
             delay = exc.delay if exc.delay is not None else min(BASE_BACKOFF_SECONDS * 2 ** transport_retries,
                                                                 settings.gemini_rate_limit_max_wait_seconds)
             transport_retries += 1
-            time.sleep(delay + random.uniform(0, 1))
+            delay += random.uniform(0, 1)
+            if deadline is not None and time.monotonic() + delay >= deadline:
+                raise LLMRateLimitError(exc.delay) from exc
         except _TransientError as exc:
             last_error = exc
             if attempt < attempts:
@@ -101,8 +115,13 @@ def call_llm_json(prompt: str, system_instruction: str, api_key: str, model: str
                 delay = max(delay, exc.retry_after)
                 transport_retries += 1
                 logger.warning("Gemini attempt %d/%d failed; retrying in %.2fs", attempt, attempts, delay)
-                time.sleep(delay)
-    raise LLMCallError(f"LLM call failed after {attempt} attempts: {last_error}") from last_error
+        if delay is not None:
+            if deadline is not None and time.monotonic() + delay >= deadline:
+                break
+            time.sleep(delay)
+    kind = ("invalid_json" if isinstance(last_error, json.JSONDecodeError) else
+            "transient_provider_error" if last_error is not None else "deadline")
+    raise LLMCallError(f"LLM call failed after {attempt} attempts: {last_error}", kind=kind) from last_error
 
 
 def _client_for(genai, types, api_key: str, timeout_seconds: float):

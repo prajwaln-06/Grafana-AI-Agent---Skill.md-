@@ -495,7 +495,7 @@ def test_generated_event_and_job_bodies_pass_the_strict_check():
     ("size bool", lambda b: b.update(size=True), "size"),
     ("source subset", lambda b: b.update(_source=b["_source"][:-1]), "_source"),
     ("source superset", lambda b: b.update(_source=b["_source"] + ["Secret"]), "_source"),
-    ("source reordered", lambda b: b.update(_source=list(reversed(b["_source"]))), "_source"),
+    ("source repeated", lambda b: b["_source"].append(b["_source"][0]), "_source"),
     ("source true", lambda b: b.update(_source=True), "_source"),
     ("sort on keyword field", lambda b: b.update(sort=[{"Port": {"order": "asc"}}]), "sort field"),
     ("sort on ingest time", lambda b: b.update(sort=[{"@timestamp": {"order": "asc"}}]), "sort field"),

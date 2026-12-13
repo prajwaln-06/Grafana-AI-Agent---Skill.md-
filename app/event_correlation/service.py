@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.config import Settings
-from app.event_correlation.correlate import correlate
+from app.event_correlation.correlate import SOURCE_STAGES, correlate
 from app.event_correlation.dataset import DatasetContext
 from app.event_correlation.errors import EventCorrelationError
 from app.event_correlation.event_query import EventRequest
@@ -288,7 +288,7 @@ def timeout_response(trace: ExecutionTrace) -> dict:
 def run(intent: Intent, settings: Settings, *, generator: QueryGenerator,
         search_port: SearchPort | None = None,
         metric_port: MetricPort | None = None, topology: TopologyFixture | None = None,
-        trace: ExecutionTrace | None = None) -> dict:
+        trace: ExecutionTrace | None = None, query_stages: frozenset[str] = SOURCE_STAGES) -> dict:
     """Validate the deployment and run one correlation within a shared deadline."""
     if intent.problem_code:
         status = "needs_clarification" if intent.problem_code == "ambiguous_selector" else "needs_input"
@@ -296,33 +296,36 @@ def run(intent: Intent, settings: Settings, *, generator: QueryGenerator,
     trace = trace or ExecutionTrace(settings.pipeline_timeout_seconds)
     scope = _scope(settings)
     sources = scope["sources"]
-    if not scope["requested_cluster"] or any(source["status"] != "established" for source in sources.values()):
+    required_sources = {"opensearch", "prometheus"} if "metric_query" in query_stages else {"opensearch"}
+    if not scope["requested_cluster"] or any(sources[name]["status"] != "established" for name in required_sources):
         summary = ", ".join(f"{name}: {source['status']}" for name, source in sources.items())
         message = (f"Dataset scope is unavailable for the requested cluster ({summary}). "
                    "Configure each source cluster independently. No source was queried.")
         return {**not_run_response("not_configured", message, "dataset_scope_unresolved"), "dataset_scope": scope}
 
-    invalid_endpoints = [source for source, url in (("OpenSearch", settings.opensearch_url),
-                                                     ("Prometheus", settings.prometheus_url))
-                         if not _valid_endpoint(url)]
+    invalid_endpoints = [label for name, label in (("opensearch", "OpenSearch"), ("prometheus", "Prometheus"))
+                         if name in required_sources and not _valid_endpoint(getattr(settings, f"{name}_url"))]
     if invalid_endpoints:
         message = f"Configure a valid HTTP or HTTPS endpoint for {', '.join(invalid_endpoints)}."
         return {**not_run_response("not_configured", message, "invalid_source_endpoint"), "dataset_scope": scope}
-    if topology is None:
+    if "job_query" in query_stages and topology is None:
         loaded = load_topology(settings)
         if isinstance(loaded, str):
             return {**not_run_response("not_configured", loaded, "topology_not_configured"), "dataset_scope": scope}
         topology = loaded
     dataset = DatasetContext(scope["requested_cluster"])
     search = TracedSearchAdapter(search_port, trace) if search_port is not None else ClientSearchPort(settings, trace)
-    metric = TracedMetricAdapter(metric_port, trace) if metric_port is not None else PrometheusClientPort(settings, trace)
+    metric = None
+    if "metric_query" in query_stages:
+        metric = TracedMetricAdapter(metric_port, trace) if metric_port is not None else PrometheusClientPort(settings, trace)
     try:
         request = EventRequest.create(dataset, intent.window_start, intent.window_end,
                                       port=intent.port, neighbor=intent.neighbor, switch=intent.switch)
     except EventCorrelationError as exc:
         return not_run_response("needs_input", f"The request could not be understood: {exc} {TIME_HELP}", exc.code)
     try:
-        result = correlate(search, metric, topology, request, trace=trace, generator=generator)
+        result = correlate(search, metric, topology, request, trace=trace, generator=generator,
+                           query_stages=query_stages)
         stage = next((s.stage for s in reversed(result.stages) if s.outcome != "not_run"), "configuration")
         trace.check(stage)
     except DeadlineExceeded:

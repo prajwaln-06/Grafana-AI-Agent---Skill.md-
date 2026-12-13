@@ -178,7 +178,9 @@ def check_body(body: Any, entry: PatternEntry, *, fields: Any | None = None,
     size = body["size"]
     if isinstance(size, bool) or not isinstance(size, int) or not 1 <= size <= max_size:
         return f"size must be an integer between 1 and {max_size}"
-    if body["_source"] != list(entry.output_projection):
+    projection = body["_source"]
+    if (not isinstance(projection, list) or not all(isinstance(path, str) for path in projection)
+            or len(projection) != len(entry.output_projection) or set(projection) != set(entry.output_projection)):
         return "`_source` must be exactly the registered output projection"
 
     if fields is not None:
@@ -238,6 +240,24 @@ def check_body(body: Any, entry: PatternEntry, *, fields: Any | None = None,
                     parse_utc(bound, f"range bound on {path}")
                 except InvalidTimestampError:
                     return f"range bound {bound!r} on {path!r} is not a UTC timestamp"
+    return None
+
+
+def check_evidence_filters(body: object, entry: PatternEntry, *, fields: Any, max_size: int,
+                           terms: dict[str, str], ranges: dict[str, dict]) -> str | None:
+    """Check meaning against the known inputs without generating a query body."""
+    problem = check_body(body, entry, fields=fields, max_size=max_size)
+    if problem:
+        return problem
+    actual = {"term": {}, "range": {}}
+    for clause in body["query"]["bool"]["filter"]:
+        (kind, spec), = clause.items()
+        (path, value), = spec.items()
+        if path in actual[kind]:
+            return "Use one filter per field."
+        actual[kind][path] = value
+    if actual["term"] != terms or actual["range"] != ranges:
+        return "Use only the required term and range predicates with the supplied fields, values, and bounds."
     return None
 
 

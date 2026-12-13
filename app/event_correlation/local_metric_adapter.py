@@ -3,11 +3,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timedelta
-import re
 
 from app import prometheus_client
 from app.event_correlation.dataset import DatasetContext, training_dataset
-from app.event_correlation.metric_query import SELECTOR_WINDOW, build_promql
+from app.event_correlation.metric_query import sample_selector_location
 from app.event_correlation.models import MetricSample
 from app.event_correlation.rules import METRIC_NAME, METRIC_WINDOW
 from app.opensearch_catalog.redaction import RedactionPolicy
@@ -38,12 +37,9 @@ class LocalMetricAdapter:
             return self.override
         if self.raw_data_override is not None:
             return prometheus_client.ExecutionOutcome("success", raw_data=self.raw_data_override)
-        match = re.fullmatch(rf'{METRIC_NAME}{{location="((?:[^"\\]|\\["\\])*)"}}\[{SELECTOR_WINDOW}\]', promql)
-        if not match:
+        location = sample_selector_location(promql)
+        if not location:
             raise UnsupportedQueryError("expected the dedicated range-vector selector")
-        location = re.sub(r'\\(["\\])', r'\1', match[1])
-        if promql != build_promql(location):
-            raise UnsupportedQueryError("unsupported selector")
         lower = instant - METRIC_WINDOW - timedelta(milliseconds=2)
         series = defaultdict(list)
         for sample in self.samples:

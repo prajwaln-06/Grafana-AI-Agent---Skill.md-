@@ -8,7 +8,7 @@ authority on overlap (`start_time <= EventTimestamp < end_time`) and identity
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 
 from app.event_correlation.dataset import DatasetContext
@@ -21,7 +21,7 @@ from app.event_correlation.query_generation import QueryGenerator
 from app.event_correlation.registry import JOBS_PATTERN_ID, get_event_registry, require_pattern
 from app.event_correlation.rules import half_open_comparison
 from app.event_correlation.schema import SLURM_JOBS
-from app.event_correlation.search import GeneratedQuery, SearchExecution, SearchPort, run_search
+from app.event_correlation.search import GeneratedQuery, SearchExecution, SearchPort, check_evidence_filters, run_search
 from app.event_correlation.timeutil import format_utc
 from app.opensearch_catalog.registry import IndexRegistry, PatternEntry
 
@@ -164,15 +164,22 @@ def fetch_jobs(port: SearchPort, dataset: DatasetContext, event: SlingshotEvent,
     entry = require_pattern(registry, JOBS_PATTERN_ID)
     try:
         fields = fetch_physical_fields(port, SLURM_JOBS, entry, exact=EXACT_FIELDS, dates=DATE_FIELDS)
-        query = build_job_query(dataset, mapping, event.event_timestamp, fields, entry, max_documents=max_documents)
-        if generator is not None:
+        if generator is None:
+            query = build_job_query(dataset, mapping, event.event_timestamp, fields, entry, max_documents=max_documents)
+        else:
+            values = {"server_name": mapping.slurm_server, "geoname": mapping.node_geoname}
+            event_time = format_utc(event.event_timestamp)
             body = generator.generate(STAGE, {
                 "index": entry.index_pattern, "fields": fields.as_dict(),
-                "required_values": {"server_name": mapping.slurm_server, "geoname": mapping.node_geoname},
-                "event_time": format_utc(event.event_timestamp),
+                "required_values": values, "event_time": event_time,
                 "projection": entry.output_projection, "size": max_documents,
-            }, {"query": query.body})
-            query = replace(query, body=body)
+            }, lambda draft: check_evidence_filters(
+                draft, entry, fields=fields, max_size=max_documents,
+                terms={fields.exact(name): value for name, value in values.items()},
+                ranges={fields.date("start_time"): {"lte": event_time}, fields.date("end_time"): {"gt": event_time}},
+            ))
+            query = GeneratedQuery(STAGE, entry.pattern_id, entry.index_pattern, body, dataset,
+                                   "Find jobs active at the selected event time on the mapped node")
     except EventCorrelationError as exc:
         return fail(exc.code, str(exc))
 
