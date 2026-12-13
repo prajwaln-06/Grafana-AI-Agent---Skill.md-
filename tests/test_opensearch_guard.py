@@ -2,6 +2,7 @@
 mappings (see tests/fixtures/opensearch/README.md): these verify the enforcement
 code paths, not the live cluster's real schema."""
 import copy
+from dataclasses import replace
 
 import pytest
 
@@ -163,6 +164,84 @@ def test_time_range_hidden_in_should_does_not_count(os_ctx):
 def test_inverted_window_is_rejected(os_ctx):
     q = {"size": 5, "query": {"bool": {"filter": [{"range": {"@timestamp": {"gte": "now", "lte": "now-1h"}}}]}}}
     assert not check(os_ctx, "controller_log", q).ok
+
+
+@pytest.mark.parametrize("lower, upper, accepted", [
+    ("gte", "lte", True), ("gt", "lte", False), ("gte", "lt", False),
+])
+def test_equal_fixed_bounds_require_inclusive_operators(os_ctx, lower, upper, accepted):
+    instant = "2026-12-13T13:00:34Z"
+    q = {"size": 5, "query": {"bool": {"filter": [
+        {"range": {"EventTimestamp": {lower: instant, upper: instant}}},
+    ]}}}
+    result = check(os_ctx, "slingshot_portstate", q)
+    assert result.ok is accepted
+    if accepted:
+        assert result.window["seconds"] == 0
+
+
+def test_anchored_date_bounds_are_canonical_and_still_obey_the_window_limit(os_ctx):
+    end = "2026-12-01T00:01:00Z"
+    q = hits()
+    q["query"]["bool"]["filter"] = [{"range": {"@timestamp": {"gte": end + "-5m", "lte": end}}}]
+    result = check(os_ctx, "controller_log", q)
+    assert result.ok, result.reason
+    bounds = result.query["query"]["bool"]["filter"][0]["range"]["@timestamp"]
+    assert bounds == {"gte": "2026-11-30T23:56:00Z", "lte": end}
+    assert check(os_ctx, "controller_log", result.query).query == result.query
+    q["query"]["bool"]["filter"][0]["range"]["@timestamp"]["gte"] = end + "-8d"
+    assert check(os_ctx, "controller_log", q).code == guard.CODE_WINDOW_EXCEEDS_MAX
+    q["query"]["bool"]["filter"][0]["range"]["@timestamp"]["gte"] = end + "+1s"
+    assert check(os_ctx, "controller_log", q).code == guard.CODE_TIME_RANGE
+
+
+ACTIVE_TIME = "2026-12-13T00:01:00Z"
+ACTIVE_START = {"range": {"start_time": {"lte": ACTIVE_TIME}}}
+ACTIVE_END = {"range": {"end_time": {"gt": ACTIVE_TIME}}}
+ACTIVE_SCOPE = {"term": {"geoname": "x1000c1s0b0n1"}}
+
+
+def test_active_at_shape_accepted_only_for_a_registered_interval(os_ctx):
+    pattern_id = "slurm_jobs"
+    q = {"query": {"bool": {"filter": [ACTIVE_SCOPE, ACTIVE_START], "must": ACTIVE_END}}}
+    result = check(os_ctx, pattern_id, q)
+    assert result.ok, result.reason
+    assert result.window == {"mode": "active_at", "start": ACTIVE_TIME, "end": ACTIVE_TIME, "seconds": 0}
+    assert result.search_index == "slurm_jobs-*"
+    assert check(os_ctx, pattern_id, result.query).query == result.query
+
+    ctx = os_ctx(pattern_id)
+    pc = ctx.patterns[pattern_id]
+    ctx.patterns[pattern_id] = replace(pc, entry=replace(pc.entry, interval=None))
+    unregistered = guard.check_entry({"pattern_id": pattern_id, "query": q}, ctx)
+    assert not unregistered.ok and unregistered.code == guard.CODE_TIME_RANGE
+
+
+@pytest.mark.parametrize("filters", [
+    pytest.param([ACTIVE_START, ACTIVE_SCOPE], id="start-only"),
+    pytest.param([ACTIVE_END, ACTIVE_SCOPE], id="end-only"),
+    pytest.param([ACTIVE_START, ACTIVE_END], id="no-additional-scope"),
+    pytest.param([ACTIVE_START, ACTIVE_END, {"exists": {"field": "start_time"}}], id="no-independent-scope"),
+    pytest.param([ACTIVE_START, ACTIVE_END, {"bool": {"should": [ACTIVE_SCOPE], "minimum_should_match": 0}}],
+                 id="optional-scope"),
+    pytest.param([ACTIVE_START, ACTIVE_SCOPE, {"range": {"end_time": {"gt": ACTIVE_TIME + "+1s"}}}],
+                 id="different-literals"),
+    pytest.param([ACTIVE_START, ACTIVE_SCOPE, {"range": {"end_time": {"gte": ACTIVE_TIME}}}], id="inclusive-end"),
+    pytest.param([ACTIVE_END, ACTIVE_SCOPE, {"range": {"start_time": {"lt": ACTIVE_TIME}}}], id="exclusive-start"),
+    pytest.param([ACTIVE_START, ACTIVE_SCOPE, {"range": {"@timestamp": {"gt": ACTIVE_TIME}}}], id="different-field"),
+    pytest.param([ACTIVE_START, ACTIVE_SCOPE, {"bool": {"should": [ACTIVE_END,
+                     {"bool": {"must_not": {"exists": {"field": "end_time"}}}}]}}], id="missing-end-branch"),
+])
+def test_active_at_rejects_incomplete_or_broader_shapes(os_ctx, filters):
+    result = check(os_ctx, "slurm_jobs", {"query": {"bool": {"filter": filters}}})
+    assert not result.ok
+
+
+def test_secondary_range_remains_rejected_with_a_bounded_primary_range(os_ctx):
+    result = check(os_ctx, "slurm_jobs", {"query": {"bool": {"filter": [
+        {"range": {"start_time": {"gte": "now-1h", "lte": "now"}}}, ACTIVE_END, ACTIVE_SCOPE,
+    ]}}})
+    assert result.code == guard.CODE_TIME_RANGE
 
 
 def test_extract_window_reports_the_requested_window():

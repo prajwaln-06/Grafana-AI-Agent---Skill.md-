@@ -27,6 +27,7 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 
 DEFAULT_REGISTRY_PATH = Path(__file__).resolve().parent / "index_registry.json"
@@ -117,6 +118,13 @@ class SeveritySemantics:
 
 
 @dataclass(frozen=True)
+class IntervalPair:
+    start_field: str
+    end_field: str
+    max_duration_seconds: int | None = None
+
+
+@dataclass(frozen=True)
 class PatternEntry:
     pattern_id: str
     index_pattern: str
@@ -144,6 +152,7 @@ class PatternEntry:
     event_codes: dict[str, dict] = field(default_factory=dict)
     routing_aliases: tuple[str, ...] = ()
     identity_fields: tuple[str, ...] = ()
+    interval: IntervalPair | None = None
 
     @property
     def max_window_seconds(self) -> int:
@@ -154,6 +163,23 @@ class PatternEntry:
 
     def analysis(self, analysis_type: str) -> dict | None:
         return self.analyses.get(analysis_type)
+
+    def interval_search_index(self, instant: datetime) -> str:
+        """Use a verified duration for index selection only, otherwise search the full family."""
+        if self.interval is None or self.interval.max_duration_seconds is None:
+            return self.index_pattern
+        try:
+            earliest = (instant - timedelta(seconds=self.interval.max_duration_seconds)).date()
+        except OverflowError:
+            return self.index_pattern
+        days = (instant.date() - earliest).days + 1
+        # Include both boundary days. Wildcards tolerate dates with no index and
+        # cover every shard suffix for each day. Fall back to the family for a long URL.
+        if days * (len(self.index_pattern) + len("YYYY.MM.dd,")) > 1800:
+            return self.index_pattern
+        prefix = self.index_pattern.removesuffix("*")
+        dates = (earliest + timedelta(days=day) for day in range(days))
+        return ",".join(f"{prefix}{day.isoformat().replace('-', '.')}*" for day in dates)
 
 
 @dataclass(frozen=True)
@@ -536,6 +562,28 @@ def _build_entry(raw: dict, index: int, skills_root: Path | None) -> PatternEntr
     if not isinstance(sensitivity, dict) or not isinstance(date_rotation, dict):
         _fail(where, "'sensitivity' and 'date_rotation' must be objects when present")
 
+    interval = None
+    if "interval" in raw:
+        config = raw["interval"]
+        if not isinstance(config, dict) or set(config) - {"start_field", "end_field", "max_duration"}:
+            _fail(where, "interval needs start_field, end_field and optionally max_duration")
+        start = _require_str(config, "start_field", where)
+        end = _require_str(config, "end_field", where)
+        if start != time_field or end == start or end not in queryable:
+            _fail(where, "interval start_field must be the time_field and end_field a distinct queryable field")
+        max_duration = None
+        if "max_duration" in config:
+            duration = _require_str(config, "max_duration", where)
+            try:
+                max_duration = parse_duration_seconds(duration)
+            except ValueError as exc:
+                _fail(where, f"interval.max_duration: {exc}")
+            if (date_rotation.get("verified") is not True or date_rotation.get("style") != "daily"
+                    or date_rotation.get("suffix") != "-YYYY.MM.dd" or date_rotation.get("basis") != start
+                    or not index_pattern.endswith("-*")):
+                _fail(where, "interval.max_duration needs verified daily index rotation based on start_field")
+        interval = IntervalPair(start, end, max_duration)
+
     return PatternEntry(
         pattern_id=pattern_id,
         index_pattern=index_pattern,
@@ -559,6 +607,7 @@ def _build_entry(raw: dict, index: int, skills_root: Path | None) -> PatternEntr
         event_codes=_build_event_codes(raw.get("event_codes"), where, roles),
         routing_aliases=routing_aliases,
         identity_fields=tuple(identity_fields),
+        interval=interval,
     )
 
 

@@ -132,9 +132,6 @@ _PROMQL_TOKENS = re.compile(
     re.DOTALL,
 )
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\Z")
-_TIME_ANCHOR = re.compile(
-    r"(?P<anchor>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)[+-]\d+[smhdw]\Z"
-)
 
 
 def _prometheus_literals(query: str):
@@ -246,9 +243,12 @@ def validate_dependent_query(entry: dict, question: str, parents: list[dict], li
         if item.kind == "time" and isinstance(value, str):
             if _relative(value):
                 continue
-            anchor = _TIME_ANCHOR.fullmatch(value)
-            if anchor:
-                value = anchor["anchor"]
+            try:
+                fixed = time_utils.parse_fixed_time(value)
+            except time_utils.TimeParseError as exc:
+                return f"Dependent time {item.name!r} is invalid: {exc}"
+            if fixed is not None:
+                value = fixed.anchor
         if (_typed(value) not in supplied and (item.kind, item.name, _typed(value)) not in mapped
                 and not _mentioned(question, value)):
             return f"Dependent {item.kind} {item.name!r} has a literal absent from the question and parent evidence."

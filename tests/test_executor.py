@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from app import executor, opensearch_client, prometheus_client
@@ -27,6 +28,23 @@ def test_prometheus_instant_query_dispatch(settings):
     assert mock_instant.called
     assert not mock_range.called
     assert result["execution"]["series"][0]["points"][0]["value"] == 78.5
+
+
+def test_prometheus_fixed_time_arguments_reach_clients(settings):
+    instant = "2026-12-13T00:01:00Z"
+    end = datetime(2026, 12, 13, 0, 1, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 12, 23, 56, tzinfo=timezone.utc)
+    entry = {"status": "ok", "data_source": "prometheus", "query": "node_load1"}
+    outcome = prometheus_client.ExecutionOutcome(status="success", raw_data={"resultType": "vector", "result": []})
+    with patch.object(prometheus_client, "query_instant", return_value=outcome) as query_instant, \
+         patch.object(prometheus_client, "query_range", return_value=outcome) as query_range:
+        executor.execute_contract({**entry, "query_type": "instant", "time_range": {"time": instant}}, settings)
+        executor.execute_contract({**entry, "query_type": "range", "time_range": {
+            "from": instant + "-5m", "to": instant, "step": "15s",
+        }}, settings)
+
+    assert query_instant.call_args.args[2] == end
+    assert query_range.call_args.args[2:] == (start, end, 15)
 
 
 def test_multi_mode_one_bad_entry_does_not_poison_others(settings):

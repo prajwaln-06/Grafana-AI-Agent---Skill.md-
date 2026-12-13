@@ -1,11 +1,12 @@
 """Executor OpenSearch branch: registry-resolved index, defence-in-depth re-checks, partial-result
 handling, redacted diagnostics. The OpenSearch HTTP client is always mocked (no live cluster)."""
+from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
 
 from app import executor, opensearch_client
-from app.opensearch_catalog import canonical
+from app.opensearch_catalog import canonical, runtime
 
 W = {"range": {"@timestamp": {"gte": "now-24h", "lte": "now"}}}
 Q = {"size": 5, "query": {"bool": {"filter": [W]}}}
@@ -46,6 +47,36 @@ def run(settings, e, out):
 def test_index_comes_from_registry_not_from_the_entry(settings):
     ex, m = run(settings, entry(index="controllerlog-*"), outcome(raw_hits()))
     assert m.call_args[0][1] == "controllerlog-*" and ex["execution_status"] == "success"
+
+
+def test_active_at_executor_keeps_document_predicates_and_selects_earlier_indices(
+        settings, os_ctx, os_registry, monkeypatch):
+    pid = "slurm_jobs"
+    instant = "2026-12-13T00:01:00Z"
+    filters = [{"term": {"geoname": "x1000c1s0b0n1"}},
+               {"range": {"start_time": {"lte": instant}}}, {"range": {"end_time": {"gt": instant}}}]
+    entry = canonical.canonicalise_contract({
+        "status": "ok", "data_source": "opensearch", "pattern_id": pid,
+        "query": {"query": {"bool": {"filter": filters}}},
+    }, os_ctx(pid))
+    family = os_registry.get(pid)
+    narrowed = replace(family, interval=replace(family.interval, max_duration_seconds=3600), date_rotation={
+        "verified": True, "style": "daily", "suffix": "-YYYY.MM.dd", "basis": "start_time",
+    })
+    older_row = {"_index": "slurm_jobs-2026.12.12", "_source": {
+        "server_name": "training-wlm", "job_id": 38646, "geoname": "x1000c1s0b0n1",
+        "start_time": "2026-12-12T23:57:00Z", "end_time": "2026-12-13T00:10:00Z",
+    }}
+    raw = {"hits": {"total": {"value": 1, "relation": "eq"}, "hits": [older_row]}}
+    targets = ("slurm_jobs-*", "slurm_jobs-2026.12.12*,slurm_jobs-2026.12.13*")
+    for configured, target in zip((family, narrowed), targets, strict=True):
+        registry = replace(os_registry, patterns=tuple(configured if p.pattern_id == pid else p for p in os_registry.patterns))
+        monkeypatch.setattr(runtime, "get_registry", lambda _: registry)
+        ex, search = run(settings, entry, outcome(raw))
+        assert search.call_args.args[1] == target
+        assert search.call_args.args[2]["query"]["bool"]["filter"] == filters
+        assert ex["execution_status"] == "success" and ex["hits"][0]["fields"]["job_id"] == 38646
+        assert ex["metadata"]["index_searched"] == target
 
 
 def test_index_that_disagrees_with_pattern_is_not_executed(settings):

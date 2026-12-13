@@ -63,7 +63,7 @@ from app.opensearch_catalog.field_catalog import (
 )
 from app.opensearch_catalog.registry import (
     ANALYSIS_ABSENCE, ANALYSIS_CONTEXT_WINDOW, ANALYSIS_INGEST_LAG, ANALYSIS_RECURRENCE,
-    ANALYSIS_TEXT_RATIO_SHORTFALL, ANALYSIS_TYPES, parse_short_duration_seconds,
+    ANALYSIS_TEXT_RATIO_SHORTFALL, ANALYSIS_TYPES, IntervalPair, parse_short_duration_seconds,
 )
 from app.opensearch_catalog.severity import (
     CONDITION_ABNORMAL, NAMED_CONDITIONS, SeverityConditionError, expand_abnormal_condition,
@@ -144,6 +144,7 @@ class GuardResult:
     analysis: dict | None = None      # canonical analysis parameters (None = simple question)
     text_search: dict | None = None
     explicit_minimum: bool = False
+    search_index: str | None = None
 
 
 def _fail(code: str, reason: str, user_message: str = "") -> None:
@@ -323,19 +324,58 @@ def _parse_bound(value: Any, now: datetime, where: str, key: str = "gte") -> dat
         _fail(CODE_TIME_RANGE, f"{where}: the time bound must be a date-math or ISO-8601 string")
     text = value.strip()
     up = _ROUND_UP_OFFSET.get(key)
-    if text.lower().startswith("now"):
-        try:
-            dt = time_utils.resolve_relative_time(text, reference=now)
-        except time_utils.TimeParseError as e:
-            _fail(CODE_TIME_RANGE, f"{where}: {e}")
-        # resolve_relative_time rounds `/d` DOWN; an upper-inclusive / lower-exclusive bound rounds UP.
-        return dt + up if up is not None and text.lower().endswith("/d") else dt
     try:
-        dt = datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
-    except ValueError:
-        _fail(CODE_TIME_RANGE, f"{where}: {text!r} is neither date math (now-24h) nor an ISO-8601 timestamp")
-    dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
-    return dt + up if up is not None and _DATE_ONLY_RE.match(text) else dt
+        instant = time_utils.resolve_time(text, reference=now, allow_legacy_iso=True)
+    except time_utils.TimeParseError as exc:
+        _fail(CODE_TIME_RANGE, f"{where}: {exc}")
+    rounded = _DATE_ONLY_RE.match(text) or (text.lower().startswith("now") and text.lower().endswith("/d"))
+    return instant + up if up is not None and rounded else instant
+
+
+def _canonical_date_bounds(bounds: dict, where: str) -> dict:
+    """Resolve anchored offsets before sending DSL to OpenSearch."""
+    result = dict(bounds)
+    for operator, expression in bounds.items():
+        try:
+            fixed = time_utils.parse_fixed_time(expression)
+        except time_utils.TimeParseError as exc:
+            _fail(CODE_TIME_RANGE, f"{where}: {exc}")
+        if fixed is not None and fixed.has_offset:
+            result[operator] = fixed.instant.isoformat().replace("+00:00", "Z")
+    return result
+
+
+def _active_at_literal(body: Any, interval: IntervalPair | None) -> str | None:
+    """Recognize the single approved top-level interval predicate."""
+    if interval is None or not isinstance(body, dict):
+        return None
+    fields = {interval.start_field, interval.end_field}
+    observed: dict[str, Any] = {}
+    scoped = False
+    for clause in [*_items(body.get("filter", [])), *_items(body.get("must", []))]:
+        if not isinstance(clause, dict) or len(clause) != 1:
+            continue
+        (kind, leaf), = clause.items()
+        if kind == "range" and isinstance(leaf, dict) and len(leaf) == 1 and fields.intersection(leaf):
+            (path, bounds), = leaf.items()
+            if path in observed:
+                return None
+            observed[path] = bounds
+        elif kind in ("term", "terms", "match", "match_phrase", "prefix", "range", "exists"):
+            if isinstance(leaf, dict) and leaf:
+                path = leaf.get("field") if kind == "exists" else next(iter(leaf))
+                scoped |= isinstance(path, str) and path not in fields
+        elif kind == "named_condition":
+            scoped = True
+    start = observed.get(interval.start_field)
+    end = observed.get(interval.end_field)
+    if not scoped or not isinstance(start, dict) or set(start) != {"lte"} or end != {"gt": start["lte"]}:
+        return None
+    try:
+        fixed = time_utils.parse_fixed_time(start["lte"])
+    except time_utils.TimeParseError:
+        return None
+    return start["lte"] if fixed is not None else None
 
 
 def _duration_text(seconds: float) -> str:
@@ -395,6 +435,7 @@ class _Checker:
         self.explicit_minimum = False
         self.expand_text = True
         self.time_ranges: list[dict] = []
+        self.active_at: str | None = None
         self.window: dict | None = None
         self.approx: list[str] = []
         self.agg_count = 0
@@ -870,12 +911,18 @@ class _Checker:
         info = self.info(path, OP_RANGE, where)
         if not isinstance(val, dict) or not val or set(val) - {"gte", "gt", "lte", "lt"}:
             _fail(CODE_BAD_CLAUSE, f"{where}: range supports only gte/gt/lte/lt")
+        interval = self.entry.interval
+        if top and self.active_at is not None and path in (interval.start_field, interval.end_field):
+            if info.family != "date":
+                _fail(CODE_TIME_RANGE, f"{where}: the declared interval fields must be dates in the live mapping")
+            return {path: _canonical_date_bounds(val, where)}
         if path == self.entry.time_field:
             if not top:
                 _fail(CODE_TIME_RANGE,
                       f"{where}: the time range must be a direct child of the top-level bool filter/must, "
                       f"and there must be exactly one")
             self.time_ranges.append(val)
+            return {path: _canonical_date_bounds(val, where)}
         else:
             if info.family == "date":
                 _fail(CODE_TIME_RANGE, f"{where}: only the time field {self.entry.time_field!r} may be range-filtered by date")
@@ -899,6 +946,9 @@ class _Checker:
 
     def resolve_window(self) -> dict:
         tf = self.entry.time_field
+        if self.active_at is not None:
+            instant = _parse_bound(self.active_at, self.now, "active-at instant").isoformat().replace("+00:00", "Z")
+            return {"mode": "active_at", "start": instant, "end": instant, "seconds": 0}
         if len(self.time_ranges) != 1:
             _fail(CODE_TIME_RANGE,
                   f"the query needs exactly one range on the time field {tf!r} as a direct child of the "
@@ -913,7 +963,7 @@ class _Checker:
                   "I need both a start and an end for the time range. Please say how far back to look.")
         start = _parse_bound(b[lo], self.now, "time range lower bound", lo)
         end = _parse_bound(b[hi], self.now, "time range upper bound", hi)
-        if end <= start:
+        if end < start or (end == start and (lo, hi) != ("gte", "lte")):
             _fail(CODE_TIME_RANGE, "the time range ends before it starts")
         width = (end - start).total_seconds()
         cap = self.entry.max_window_seconds
@@ -1012,6 +1062,8 @@ class _Checker:
         return out, size
 
     def _histogram(self, body: dict, where: str, window_seconds: float) -> tuple[dict, int]:
+        if self.active_at is not None:
+            _fail(CODE_TIME_RANGE, f"{where}: a date histogram needs a bounded range on the time field")
         extra = set(body) - {"field", "fixed_interval", "min_doc_count"}
         if extra:
             _fail(CODE_AGGREGATION, f"{where}: unsupported key(s) {sorted(extra)}")
@@ -1127,6 +1179,8 @@ def check_entry(entry: dict, ctx: OpenSearchContext, *, now: datetime | None = N
         ck.clauses = input_clauses
         if input_clauses > limits.max_clauses:
             _fail(CODE_LIMIT, f"the query has more than {limits.max_clauses} clauses")
+        if atype is None and followup_of is None:
+            ck.active_at = _active_at_literal(q["bool"], pc.entry.interval)
         out["query"] = ck.clause(q, "query", 1)
         window = ck.resolve_window()
 
@@ -1242,6 +1296,9 @@ def check_entry(entry: dict, ctx: OpenSearchContext, *, now: datetime | None = N
             _fail(CODE_LIMIT, f"the canonical query is larger than {limits.max_query_chars} characters")
 
         analysis = _check_analysis(atype, entry.get("analysis"), ck, out, window) if atype else None
+        search_index = None
+        if ck.active_at is not None:
+            search_index = pc.entry.interval_search_index(time_utils.resolve_time(window["start"]))
 
         return GuardResult(
             ok=True, query=out, index=pc.entry.index_pattern, pattern_id=pid,
@@ -1249,6 +1306,7 @@ def check_entry(entry: dict, ctx: OpenSearchContext, *, now: datetime | None = N
             window=window, estimated_buckets=est, approximate_aggregations=tuple(ck.approx),
             intent=intent, analysis=analysis, text_search=_search_summary(out["query"], ck.text_thresholds, ranked),
             explicit_minimum=ck.explicit_minimum,
+            search_index=search_index,
         )
     except GuardError as e:
         return GuardResult(ok=False, code=e.code, reason=e.reason, user_message=e.user_message, pattern_id=pid if isinstance(pid, str) else None)

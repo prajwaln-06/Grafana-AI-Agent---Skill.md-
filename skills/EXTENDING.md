@@ -218,6 +218,14 @@ alone is enough.
 4. Add regression cases for routing to the new family and for a question that
    must stay `unmapped`.
 
+For active-at lookups, declare `interval.start_field` as the family's
+`time_field` and `interval.end_field` as a distinct queryable date. Document
+the strict end boundary and how missing ends are interpreted. Set an optional
+`interval.max_duration` only with a verified upper bound and verified daily
+`date_rotation` with `suffix: "-YYYY.MM.dd"` and `basis` equal to the start
+field. The duration selects indices only. With no duration, the whole
+registered pattern is searched.
+
 ## When Information Belongs in `SKILL.md` vs. a Reference
 
 Ask: is this true for every exporter and every backend, or only for some subset?

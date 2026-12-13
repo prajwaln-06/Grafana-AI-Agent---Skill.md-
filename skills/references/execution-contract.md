@@ -44,12 +44,14 @@ A list of `{labels, points}` objects, identical in shape regardless of backend.
 
 ## Relationship to the construction-time `time_range`
 
-`time_range.from` / `.to` remain relative (`"now-1h"`, `"now"`) as SKILL.md §6
-Step 5 produces them. `resolved_time_range` in the execution block is the only
-place absolute timestamps appear, resolved at the moment this stage runs.
+Prometheus `time_range.from` and `.to` can be relative (`"now-1h"`, `"now"`),
+fixed UTC instants, or fixed UTC instants with a signed offset. The executor
+resolves them to UTC and reports the instants sent to the backend in
+`resolved_time_range`. Fixed expressions in those contract fields are ineligible
+for the Prometheus query-plan cache.
 
 For a `query_type: "instant"` result (SKILL.md §8 "Instant vs. range"), the
-construction-time `time_range` is `{"time": "<relative expression>"}` instead
+construction-time `time_range` is `{"time": "<time expression>"}` instead
 of `{"from", "to", "step"}`, and `resolved_time_range` is correspondingly
 `{"instant": "<resolved ISO-8601 UTC timestamp>"}` instead of the
 `{"start", "end", "step_seconds"}` shape shown above. `series[].points` for an
@@ -59,6 +61,9 @@ instant), not a series of points across a window.
 ## Time expression grammar
 
 See [prometheus-fundamentals.md](prometheus-fundamentals.md) for the Prometheus
-time-expression grammar and resolution rules this stage must honor. OpenSearch
-date-math resolution follows [opensearch-fundamentals.md](opensearch-fundamentals.md)
-once an OpenSearch-backed reference exists (see that file's status note).
+time-expression grammar and resolution rules this stage must honor. The executor
+uses the OpenSearch DSL date bounds described in
+[opensearch-fundamentals.md](opensearch-fundamentals.md) and sends anchored
+offsets as resolved UTC instants. For a registered active-at query,
+`resolved_time_range` reports the evaluated instant with `mode: "active_at"`,
+and `metadata.index_searched` reports the actual index target.

@@ -401,12 +401,32 @@ def _ok_exec(**over):
     (lambda c: c.update(time_range={"from": "now-1h", "to": "2025-01-02T00:00:00Z", "step": "60s"}), "relative"),
     (lambda c: c.update(time_range={}), "relative"),
     (lambda c: c.update(query_type="instant", time_range={"time": "2025-01-01T00:00:00Z"}), "absolute"),
+    (lambda c: c.update(query_type="instant", time_range={"time": "2025-01-01T00:00:00Z+1m"}), "absolute"),
+    (lambda c: c.update(time_range={"from": "2025-01-01T00:00:00Z-5m", "to": "2025-01-01T00:00:00Z", "step": "60s"}),
+     "relative"),
     (lambda c: c.update(query_type="weird"), "not stored"),
 ])
 def test_ineligible_plans_are_refused(mutate, why):
     c = _ok_exec()
     mutate(c)
     assert why in ppc.plan_eligibility(c)
+
+
+@pytest.mark.parametrize("contract, question", [
+    (instant_contract(time_range={"time": "2026-12-13T13:00:34Z"}),
+     "What was node load at 2026-12-13T13:00:34Z?"),
+    (cpu_contract(time_range={"from": "2026-12-13T13:00:34Z-5m", "to": "2026-12-13T13:00:34Z", "step": "60s"}),
+     "Show CPU utilization for the five minutes through 2026-12-13T13:00:34Z."),
+])
+def test_fixed_time_plan_is_neither_stored_nor_reused(env, contract, question):
+    env.run.contract_for = lambda _: contract
+    for _ in range(2):
+        result = env.ask(question)
+        assert result["execution"]["execution_status"] == "success"
+        info = env.info(result)
+        assert info.get("hit") is False and info.get("stored") is False
+    assert env.pipeline_calls == env.prom.data_queries == 2
+    assert env.cache.snapshot()["entries"] == 0
 
 
 @pytest.mark.parametrize("c", [

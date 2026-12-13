@@ -91,11 +91,16 @@ group.
 | Combining two vectors without `on()`/`ignoring()` | Produces a many-to-many matching error if label sets don't align one-to-one — this is a signal to add explicit vector matching, not to simplify the query |
 | Sub-second step resolution | Prometheus API rejects any step under 1 second. Never produce a sub-second step (e.g., `500ms`) in the `time_range.step` parameter. |
 
-## Time Expression Grammar (Tightened)
+## Time Expression Grammar
 
 Query construction must strictly adhere to this format:
 
-- `time_range.from` / `.to` MUST match exactly `now` or `now-<N><unit>` (where
-  unit is `s`, `m`, `h`, `d`, `w`).
+- `time_range.from`, `.to`, and `.time` accept `now`, `now-<N><unit>`, `now/d`,
+  and `now-<N><unit>/d`, where `unit` is `s`, `m`, `h`, `d`, or `w` and `/d`
+  rounds down to the start of a UTC day.
+- For fixed times, use `YYYY-MM-DDTHH:MM:SSZ` (optional fractional seconds), or
+  append a signed offset such as `2026-12-13T13:00:34Z-5m` or
+  `2026-12-13T13:00:34Z+30s`. Both range endpoints resolve independently, and
+  the start must precede the end. For a single point, use `time_range.time`.
 - `time_range.step` MUST match `<N><unit>` with the same units, resolving to at
   least 1 second. No other phrasing is valid.

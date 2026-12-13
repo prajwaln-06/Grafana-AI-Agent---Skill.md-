@@ -242,6 +242,15 @@ def format_prompt_block(ctx: OpenSearchContext) -> str:
             continue
         L.append(f"  time field: {e.time_field} (filter/sort/bucket on this only); maximum window: {e.max_window}; "
                  f"event-time/display-only (never filter): {', '.join(e.display_time_fields) or 'none'}")
+        pair = e.interval
+        if pair is not None and all(
+            (field := v.allowed_fields.get(path)) is not None and field.family == "date" and OP_RANGE in field.ops
+            for path in (pair.start_field, pair.end_field)
+        ):
+            L.append(f"  Active-at-time exception: put {{\"range\":{{\"{pair.start_field}\":{{\"lte\":\"T\"}}}}}} "
+                     f"and {{\"range\":{{\"{pair.end_field}\":{{\"gt\":\"T\"}}}}}} directly in filter or must, "
+                     "with at least one other required filter. Use the same exact UTC time for T in both. "
+                     "This pair replaces the bounded range for that lookup; rows with no end time are excluded.")
         L.append(f"  mapping variation across recent indices: {v.mapping_variation}")
         L.append("  fields you may use (path -- type -- operations):")
         for path in sorted(p for p in v.allowed_fields if p in e.queryable_fields):

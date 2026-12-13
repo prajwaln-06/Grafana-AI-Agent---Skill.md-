@@ -454,6 +454,7 @@
       "description": "Slurm job records with one document per node location",
       "identity_fields": ["server_name", "job_id"],
       "time_field": "start_time",
+      "interval": {"start_field": "start_time", "end_field": "end_time"},
       "display_time_fields": [
         "@timestamp"
       ],

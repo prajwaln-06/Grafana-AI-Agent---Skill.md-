@@ -464,6 +464,12 @@ For `query_type: "instant"`, `time_range` takes the shape `{"time": "now"}`
 `prometheus-fundamentals.md`'s Time Expression Grammar) instead of
 `{"from", "to", "step"}` — see §9.
 
+Use the supplied UTC instant directly for exact-time questions, for example
+`2026-12-13T13:00:34Z`. Anchor an offset to that instant with a signed duration
+such as `2026-12-13T13:00:34Z-5m`. These forms apply to Prometheus `time`,
+`from`, and `to` and to OpenSearch date bounds. For an OpenSearch exact-time
+lookup, use equal inclusive `gte` and `lte` bounds on the registered time field.
+
 **Alert threshold and comparison direction are a special case: no default
 exists, ever.** Unlike every parameter above, an alert rule's threshold value
 and comparison direction (`>`, `<`, etc. — §12) have no documented default in
@@ -523,8 +529,9 @@ condition under which `time_range`'s shape differs from the example above.
 For an OpenSearch-bound result, `query` holds a DSL object and `pattern_id`
 (the index family named in the matched reference file) replaces `time_range`.
 The system resolves the actual index from `pattern_id`; never write an `index`
-value, and the time window lives inside `query` as a single bounded `range` on
-the family's time field. `query_type` does not apply to OpenSearch results
+value. Use a single bounded `range` on the family's time field. For an active-at
+lookup, a reference with a registered interval pair can instead use the exact
+start and end predicates documented for that family. `query_type` does not apply to OpenSearch results
 (OpenSearch has no instant/range distinction in this skill's scope) and may be
 omitted for those.
 

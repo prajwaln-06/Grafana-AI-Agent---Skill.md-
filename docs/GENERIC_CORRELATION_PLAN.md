@@ -27,3 +27,10 @@ Keep one commit per work package. Cache compatibility changes belong to WP4-CACH
 - A dependent query can use identifying literals from the question or a successful parent response. It must retain the resolved entity filter as a positive exact match. A provenance failure can use the same one-repair budget as ordinary validation. A query that still fails stays out of execution.
 - Ordinary relative-time defaults continue to use the current time grammar. Provenance checks an anchored expression against its stated instant. WP4 adds support for those expressions in validation and execution.
 - WP5 supplies the link list to the Router. WP6 enables and tests cross-backend dependencies. WP3 exercises the two links at the Validator boundary and covers repair through the existing Prometheus dependency path.
+
+## WP4 fixed-time and interval validation
+
+- Prometheus accepts exact UTC and anchored offsets in `time`, `from`, and `to`. Its existing relative-only plan-cache gate still rejects those contracts. Numeric `@` literals inside PromQL with a relative contract passed the pre-existing cache eligibility check. The user approved closing that gap in WP4-CACHE.
+- OpenSearch accepts an equal-bound window with `gte` and `lte`. Inverted ranges, exclusive equal bounds, and windows over the existing maximum remain rejected. Anchored bounds are sent to OpenSearch as resolved UTC timestamps.
+- The registry defines the one active-at shape. The guard requires the same exact UTC instant on the declared start and end fields and an additional required filter. The query excludes missing or null ends. A missing end may describe work that is still running, so absence from this query does not establish its state.
+- The job family searches its full wildcard, including earlier daily indices. Its registry entry has no verified maximum duration. Other families can declare a verified start-date rotation and maximum duration for index selection. The selected index targets do not change the document predicates.

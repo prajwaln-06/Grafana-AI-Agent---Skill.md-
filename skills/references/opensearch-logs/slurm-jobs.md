@@ -42,7 +42,7 @@ job. A job identifier can appear on more than one server.
 | Intent | Query shape |
 |---|---|
 | Find jobs that started in a window | Request rows with a bounded `start_time` interval and the requested server or node-location filters. |
-| Find jobs running on a node at instant T | Filter on the node location and any requested server. Apply `start_time <= T` and `end_time > T` at the same UTC instant. This shape requires shared interval validation. |
+| Find jobs running on a node at instant T | Filter on the node location and any requested server. Apply `start_time <= T` and `end_time > T` at the same exact UTC instant. Ask for that instant when the question and upstream evidence do not supply it. |
 | Inspect a job's recorded outcome | Filter the job and server within the requested start window. Return its recorded state and exit code. |
 
 ## Severity and Error Definition
@@ -56,8 +56,10 @@ event alone supports only potential impact.
 One job may have several matching location documents. Row results group
 duplicates by the job identity pair. OpenSearch hit totals count documents.
 For a job active at T, the required interval is `start_time <= T < end_time`.
-Search the registered index coverage for the interval, including earlier
-indices that can hold an overlapping job.
+A missing or null `end_time` leaves the interval incomplete, so the query
+excludes that document. A job without an end record may still be running.
+The search covers `slurm_jobs-*`, including earlier indices that can hold an
+overlapping job. The registry has no verified maximum job duration.
 
 ## Safe Projection
 

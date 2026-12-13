@@ -195,6 +195,16 @@ def test_time_range_start_not_before_end_fails():
     assert not r.passed
 
 
+def test_fixed_utc_time_in_prometheus_instant_and_range_contracts():
+    instant = "2026-12-13T13:00:34Z"
+    range_result = _validate(_ok_entry(query_type="range", time_range={
+        "from": instant + "-5m", "to": instant, "step": "30s",
+    }))
+    instant_result = _validate(_ok_entry(query_type="instant", time_range={"time": instant}))
+    assert range_result.passed, range_result.reason
+    assert instant_result.passed, instant_result.reason
+
+
 def test_step_resolving_to_zero_seconds_fails():
     entry = _ok_entry(time_range={"from": "now-1h", "to": "now", "step": "0s"})
     r = _validate(entry)

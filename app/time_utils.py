@@ -1,13 +1,7 @@
 """
 time_utils.py
 
-Resolves the relative time expressions the LLM phases emit (e.g. "now",
-"now-1h", "now-15m", "now-7d", "now/d") into absolute UTC timestamps at the
-moment of execution. These strings are never valid literal params for
-Prometheus's HTTP API or OpenSearch's date math in the form the LLM emits
-them, so this module is the single place that translation happens for BOTH
-backends -- one grammar, one implementation, used identically regardless of
-which datasource a result targets.
+Resolves relative expressions and fixed UTC times for both backends.
 
 Grammar supported (matches prometheus-fundamentals.md's "Time Expression
 Grammar" and opensearch-fundamentals.md's "Date Math" table -- both describe
@@ -18,15 +12,22 @@ backend):
     now-<N><unit>          unit in s|m|h|d|w
     now/d                   round down to the start of the current UTC day
     now-<N><unit>/d         resolve the offset first, then round down
+    2026-12-13T13:00:34Z    fixed UTC instant
+    2026-12-13T13:00:34Z-5m fixed UTC instant with a signed offset (s, m, h, d, w)
 
 Also parses the contract's `step` field (e.g. "60s", "5m") into an integer
 number of seconds, and resolves a single instant timestamp for
 `query_type: "instant"` results (as opposed to a `from`/`to` range).
 """
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 _RELATIVE_RE = re.compile(r"^now(?:-(\d+)([smhdw]))?(?:/(d))?$")
+_FIXED_RE = re.compile(
+    r"(?P<anchor>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z)"
+    r"(?:(?P<amount>[+-][0-9]+)(?P<unit>[smhdw]))?"
+)
 _DURATION_RE = re.compile(r"^(\d+)(ms|s|m|h|d|w)$")
 
 _UNIT_SECONDS = {
@@ -57,8 +58,7 @@ def resolve_relative_time(expr: str, reference: datetime = None) -> datetime:
     if reference is None:
         reference = datetime.now(timezone.utc)
 
-    expr = expr.strip().lower()
-    m = _RELATIVE_RE.match(expr)
+    m = _RELATIVE_RE.fullmatch(expr.strip().lower()) if isinstance(expr, str) else None
     if not m:
         raise TimeParseError(
             f"Unrecognized time expression: {expr!r}. Expected 'now', "
@@ -69,8 +69,10 @@ def resolve_relative_time(expr: str, reference: datetime = None) -> datetime:
     amount, unit, round_day = m.group(1), m.group(2), m.group(3)
     resolved = reference
     if amount is not None:
-        delta_seconds = int(amount) * _UNIT_SECONDS[unit]
-        resolved = resolved - timedelta(seconds=delta_seconds)
+        try:
+            resolved += _offset(f"-{amount}", unit)
+        except OverflowError as exc:
+            raise TimeParseError("Relative time is outside the supported range.") from exc
 
     if round_day:
         resolved = resolved.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -78,12 +80,59 @@ def resolve_relative_time(expr: str, reference: datetime = None) -> datetime:
     return resolved
 
 
+def _offset(amount: str, unit: str) -> timedelta:
+    try:
+        return timedelta(seconds=int(amount) * _UNIT_SECONDS[unit])
+    except (ValueError, OverflowError) as exc:
+        raise TimeParseError("Time offset is outside the supported range.") from exc
+
+
+@dataclass(frozen=True)
+class FixedTime:
+    instant: datetime
+    anchor: str
+    has_offset: bool
+
+
+def parse_fixed_time(expr: str) -> FixedTime | None:
+    """Parse a fixed UTC expression, preserving its source anchor for validation."""
+    match = _FIXED_RE.fullmatch(expr.strip()) if isinstance(expr, str) else None
+    if match is None:
+        return None
+    anchor, amount, unit = match.group("anchor", "amount", "unit")
+    try:
+        instant = datetime.fromisoformat(anchor[:-1] + "+00:00")
+        if amount is not None:
+            instant += _offset(amount, unit)
+    except (ValueError, OverflowError) as exc:
+        raise TimeParseError(f"Invalid fixed UTC time expression: {expr!r}.") from exc
+    return FixedTime(instant, anchor, amount is not None)
+
+
+def resolve_time(expr: str, reference: datetime = None, *, allow_legacy_iso: bool = False) -> datetime:
+    """Resolve fixed and relative expressions, preserving OpenSearch's legacy ISO bounds."""
+    fixed = parse_fixed_time(expr)
+    if fixed is not None:
+        return fixed.instant
+    if allow_legacy_iso and isinstance(expr, str) and not expr.strip().lower().startswith("now"):
+        try:
+            instant = datetime.fromisoformat(expr.strip().replace("Z", "+00:00").replace("z", "+00:00"))
+            return instant.replace(tzinfo=timezone.utc) if instant.tzinfo is None else instant.astimezone(timezone.utc)
+        except (ValueError, OverflowError) as exc:
+            raise TimeParseError(f"Invalid ISO-8601 time: {expr!r}.") from exc
+    try:
+        return resolve_relative_time(expr, reference=reference)
+    except (TimeParseError, OverflowError) as exc:
+        raise TimeParseError(f"Invalid time expression: {expr!r}. Use a supported 'now' expression or an exact UTC "
+                             "timestamp with an optional signed offset.") from exc
+
+
 def resolve_instant(time_expr: str, reference: datetime = None) -> datetime:
     """Resolve a single instant expression (contract's `time` field for
     `query_type: "instant"`). Thin, named wrapper around
-    resolve_relative_time so call sites read clearly regardless of whether
+    resolve_time so call sites read clearly regardless of whether
     they're resolving one instant or a range."""
-    return resolve_relative_time(time_expr, reference=reference)
+    return resolve_time(time_expr, reference=reference)
 
 
 def parse_step_seconds(step_expr: str) -> int:
@@ -118,8 +167,8 @@ def resolve_time_range(time_range: dict) -> dict:
     from/to resolved against the SAME reference instant.
     """
     reference = datetime.now(timezone.utc)
-    start = resolve_relative_time(time_range["from"], reference=reference)
-    end = resolve_relative_time(time_range["to"], reference=reference)
+    start = resolve_time(time_range["from"], reference=reference)
+    end = resolve_time(time_range["to"], reference=reference)
     step_seconds = parse_step_seconds(time_range["step"])
 
     if start >= end:

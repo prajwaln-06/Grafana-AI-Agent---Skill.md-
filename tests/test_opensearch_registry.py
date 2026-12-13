@@ -1,6 +1,7 @@
 """Tests for app/opensearch_catalog/registry.py and the shipped
 index_registry.json."""
 import copy
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 
@@ -66,6 +67,32 @@ def test_domain_references_are_routed_to_opensearch_in_skill_md(registry, skill_
 def test_max_window_is_a_parseable_duration(registry):
     for p in registry.patterns:
         assert p.max_window_seconds == parse_duration_seconds("7d") == 7 * 86400
+
+
+def test_interval_search_covers_earlier_indices_and_can_use_verified_duration(registry, tmp_path):
+    instant = datetime(2026, 12, 13, 0, 1, tzinfo=timezone.utc)
+    family = registry.get("slurm_jobs")
+    assert family.interval.start_field == "start_time" and family.interval.end_field == "end_time"
+    assert family.interval_search_index(instant) == "slurm_jobs-*"
+
+    data = _base()
+    entry = next(item for item in data["patterns"] if item["pattern_id"] == "slurm_jobs")
+    entry["interval"]["max_duration"] = "2d"
+    with pytest.raises(RegistryError, match="verified daily index rotation"):
+        load_registry(_write(tmp_path, data))
+
+    entry["date_rotation"] = {"verified": True, "style": "daily", "suffix": "-YYYY.MM.dd", "basis": "start_time"}
+    configured = load_registry(_write(tmp_path, data)).get("slurm_jobs")
+    assert configured.interval_search_index(instant) == "slurm_jobs-2026.12.11*,slurm_jobs-2026.12.12*,slurm_jobs-2026.12.13*"
+
+
+@pytest.mark.parametrize("start, end", [("start_time", "start_time"), ("geoname", "end_time"), ("start_time", "@timestamp")])
+def test_interval_pair_binds_primary_and_a_distinct_queryable_end(start, end, tmp_path):
+    data = _base()
+    entry = next(item for item in data["patterns"] if item["pattern_id"] == "slurm_jobs")
+    entry["interval"] = {"start_field": start, "end_field": end}
+    with pytest.raises(RegistryError, match="interval start_field"):
+        load_registry(_write(tmp_path, data))
 
 
 def test_shipped_registry_contains_no_sensitive_looking_values():

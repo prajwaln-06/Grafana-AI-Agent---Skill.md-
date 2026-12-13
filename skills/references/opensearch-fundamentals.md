@@ -50,9 +50,19 @@ for words in a message, and `term` / `terms` for exact values.
 | `now` | Current time |
 | `now-1h`, `now-7d` | Relative time in the past |
 | `now/d` | Start of the current UTC day as a `gte` or `lt` bound; end of the current UTC day as an `lte` or `gt` bound (see "Rounding direction" below) |
+| `2026-12-13T13:00:34Z` | A fixed UTC instant |
+| `2026-12-13T13:00:34Z-5m`, `2026-12-13T13:00:34Z+30s` | A fixed UTC instant plus or minus an offset in `s`, `m`, `h`, `d`, or `w` |
 
 Used inside `range` queries on date fields. `/d` is the only rounding unit
-accepted.
+accepted. For an exact-time lookup use equal `gte` and `lte` on the registered
+time field. Inverted bounds and windows over the family's maximum are rejected.
+
+For a family with a declared interval pair, the active-at predicate is a
+top-level `filter` or `must` containing `start <= T`, `end > T`, and at least
+one other required filter. Use the same exact UTC time in both range clauses.
+A missing or null end provides no evidence for this predicate. The system
+searches the full registered index pattern unless verified rotation and duration
+metadata allow it to select a smaller set of indices without changing the query.
 
 ## Aggregations
 

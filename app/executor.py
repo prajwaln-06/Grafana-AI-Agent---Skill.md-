@@ -314,8 +314,9 @@ def _execute_opensearch_entry(entry: dict, settings: Settings) -> dict:
             _add_text_search_metadata(block["metadata"], check.query, search_summary, empty=False)
         return block
 
+    search_index = check.search_index or pattern.index_pattern
     outcome = _search_opensearch(
-        base_url, pattern.index_pattern, check.query,
+        base_url, search_index, check.query,
         timeout=max(settings.opensearch_timeout_seconds, limits.search_timeout_seconds),
         auth=settings.opensearch_auth,
     )
@@ -337,6 +338,8 @@ def _execute_opensearch_entry(entry: dict, settings: Settings) -> dict:
         max_series=settings.max_series_per_result, max_hits=settings.max_hits_per_result,
     )
     normalized.metadata["query_window"] = window
+    if check.search_index is not None:
+        normalized.metadata["index_searched"] = search_index
     block = _success_block(normalized, base_url, resolved_time_range=window)
     # A count-only query (size 0) legitimately returns no rows; the answer is the
     # total in metadata.count. Only "matched nothing" is an empty result.
