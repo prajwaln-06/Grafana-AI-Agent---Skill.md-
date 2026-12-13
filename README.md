@@ -257,18 +257,18 @@ on `POST /api/v1/admin/reload-skill`.
 | `CATALOG_REVIEWS_PATH` | `app/catalog/reviews.json` | Human-decision store |
 | `CATALOG_DISCOVERY_INCLUDE_PATTERNS` / `_EXCLUDE_PATTERNS` | empty | JSON lists of globs limiting which new metrics enter the review queue, e.g. `["go_*","process_*"]` |
 
-## Slingshot LinkDown correlation (opt-in)
+## Event correlation
 
-A Slingshot LinkDown investigation uses the shared Router and staged query generation to resolve the neighbor, find overlapping
-Slurm jobs, and examine stored port congestion samples. The feature defaults off. The runbook covers source-scope
-assertions and settings. See the [correlation reference](docs/EVENT_CORRELATION.md) and the [correlation demo test](docs/CORRELATION_DEMO_TEST.md).
+The shared Router and Generator handle dependent OpenSearch and Prometheus lookups.
+See the [correlation reference](docs/EVENT_CORRELATION.md) and the
+[manual simulator tests](docs/CORRELATION_DEMO_TEST.md).
 
 ## What's implemented vs. pending
 
 See `docs/archive/HANDOFF.md` for the full breakdown. Short version: the Prometheus path
 and the OpenSearch path are both implemented end to end. OpenSearch questions
-route to three registered log families (`fabric_health`, `controller_log`,
-`ilo_events`; see `skills/references/opensearch-logs/`), are checked by a
+route to registered log families including `fabric_health`, `controller_log`,
+`ilo_events`, `slingshot_portstate`, and `slurm_jobs` (see `skills/references/opensearch-logs/`), are checked by a
 deterministic guard that rejects rather than repairs, and return results with
 metadata about exactness, partial results and redaction. Five questions that
 one query cannot answer (switches that stopped sending heartbeats, before/after

@@ -46,3 +46,40 @@ Keep one commit per work package. Cache compatibility changes belong to WP4-CACH
 - Multi-step results use the existing response statuses and normalized execution blocks. A per-lookup `executed` flag identifies backend results confirmed by a success or an empty response. A generated query that was skipped remains visible with `executed: false` and no fabricated rows or series.
 - The first live attempt generated an instant congestion query. A second attempt exposed two gaps: the routed ask omitted the exact time, and recent label discovery no longer covered the event. Staged prompts now retain the original question's explicit context, and staged metric lookups confirm labels for their selected reference against retained series. The metric reference makes the five-minute range and full-port constraint explicit.
 - The live rerun through the regular API on December 14 returned HTTP 200 in 10.5 seconds. OpenSearch returned the exact event at `2026-12-13T13:00:34Z` and the overlapping job `b8bc3d40ebfd-positive-overlap` on `nid033`. Prometheus evaluated the full port from `12:55:34Z` to `13:00:34Z` and returned five values of `100` above the exercise threshold. The API response is recorded in `testlogs/generic_correlation_live_result.json`. The successful Gemini replies are replayed from `tests/fixtures/generic_correlation_model_replay.json`.
+
+## WP8 legacy tests retired
+
+The old pipeline's test files contained 606 collected cases. The shared-path
+tests now cover occurrence-time selection, ambiguity, no matches, overlap
+boundaries, the five-minute congestion range and strict threshold, and query
+provenance. The removed fixture helper was `tests/event_correlation_fixtures.py`.
+
+| Removed test module | Collected cases |
+|---|---:|
+| `test_event_correlation_engine.py` | 46 |
+| `test_event_correlation_events.py` | 125 |
+| `test_event_correlation_foundation.py` | 69 |
+| `test_event_correlation_integration.py` | 166 |
+| `test_event_correlation_jobs.py` | 49 |
+| `test_event_correlation_metric_sampling.py` | 33 |
+| `test_event_correlation_metrics.py` | 78 |
+| `test_event_correlation_prometheus_live.py` | 3 |
+| `test_event_correlation_topology.py` | 37 |
+
+## Verification by package
+
+Each full suite ran with the legacy feature disabled while its setting still
+existed. The code scan covers `app/` and `scripts/`, excluding only
+`app/opensearch_catalog/index_registry.json` and `app/catalog/catalog.json`.
+The baseline was 194 matching lines in 20 files. No package added a match.
+
+| Package | Passed before | Passed after | Skipped after | Expected failures after | Code scan after |
+|---|---:|---:|---:|---:|---|
+| WP4-CACHE | 3,005 | 3,017 | 9 | 0 | 178 lines in 19 files |
+| WP5 | 3,017 | 3,020 | 9 | 0 | 171 lines in 19 files |
+| WP6 | 3,020 | 3,026 | 9 | 0 | 171 lines in 19 files |
+| WP7 | 3,026 | 3,030 | 9 | 0 | 171 lines in 19 files |
+| WP8 | 3,030 | 2,427 | 6 | 0 | 13 lines in 3 files |
+
+WP8 retired 603 passing legacy tests and three skipped legacy tests. The final
+suite passed every remaining test that ran.

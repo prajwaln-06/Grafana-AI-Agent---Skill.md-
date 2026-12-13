@@ -10,11 +10,9 @@ from google.adk.events.event import Event
 from google.adk.agents.invocation_context import InvocationContext
 
 from app.catalog import runtime as catalog_runtime
-from app.pipeline import ALREADY_EXECUTED_MARKER, PipelineContext, route_before_cache, run_pipeline
+from app.pipeline import ALREADY_EXECUTED_MARKER, PipelineContext, run_pipeline
 from app.config import get_settings
 from app import executor
-from app.event_correlation import service as event_correlation_service
-from app.event_correlation.execution import ExecutionTrace
 from app import prometheus_plan_cache as prom_plan_cache
 from app.opensearch_catalog import plan_cache as os_plan_cache
 from app.opensearch_catalog import runtime as os_runtime
@@ -46,9 +44,7 @@ def _response_message(ctx, payload: dict) -> str:
     return json.dumps(payload)
 
 
-def _pipeline_timeout_payload(settings, trace: ExecutionTrace | None = None) -> dict:
-    if trace is not None and trace.active:
-        return {"result": event_correlation_service.timeout_response(trace), "session_id": None}
+def _pipeline_timeout_payload(settings) -> dict:
     return {"error": f"The query pipeline took longer than {settings.pipeline_timeout_seconds:.0f}s and was aborted. "
                      "Please try again."}
 
@@ -186,29 +182,13 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
             pipeline_context = PipelineContext()
 
         fresh_question = not (previous_question and previous_result)
-        trace = ExecutionTrace(settings.pipeline_timeout_seconds) if settings.event_correlation_enabled else None
-        pipeline_context.correlation_trace = trace
         allow_os_cache = allow_prom_cache = fresh_question and bool(question.strip())
-        if trace is not None and allow_os_cache and (
-            settings.opensearch_result_cache_enabled or settings.opensearch_query_plan_cache_enabled
-            or prom_plan_cache.enabled(settings)
-        ):
-            # A generic cache cannot answer a request the Router identified as a correlation.
-            try:
-                cache_source = await asyncio.wait_for(
-                    route_before_cache(question, skill_index, settings, pipeline_context), timeout=trace.remaining())
-            except TimeoutError:
-                yield Event(invocation_id=ctx.invocation_id, author=self.name,
-                            message=_response_message(ctx, _pipeline_timeout_payload(settings)))
-                return
-            allow_os_cache = cache_source == "opensearch"
-            allow_prom_cache = cache_source == "prometheus"
 
         # 3b. OpenSearch result cache (app/opensearch_catalog/query_cache.py). Only a FRESH question
         # may be answered from it -- never the answer to a clarification -- and a hit has already
         # been re-proved against the current registry, live field view, configuration and skill text
-        # and re-run through the guard. It skips generation and data searches. With correlation
-        # disabled, a hit also skips routing. A miss or cache problem falls through to the pipeline.
+        # and re-run through the guard. A hit skips routing, generation and data searches.
+        # A miss or cache problem falls through to the pipeline.
         cache_scope = _cache_scope(ctx)
         write_generation = os_runtime.cache_write_generation()
         if allow_os_cache:
@@ -315,22 +295,21 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
         try:
             contract = await asyncio.wait_for(
                 run_pipeline(question, skill_index, settings, context=pipeline_context, **pipeline_kwargs),
-                timeout=trace.remaining() if trace is not None else settings.pipeline_timeout_seconds,
+                timeout=settings.pipeline_timeout_seconds,
             )
         except asyncio.TimeoutError:
             logger.error("Pipeline timed out after %.0fs", settings.pipeline_timeout_seconds)
-            payload = _pipeline_timeout_payload(settings, trace)
+            payload = _pipeline_timeout_payload(settings)
             yield Event(invocation_id=ctx.invocation_id, author=self.name, message=_response_message(ctx, payload))
             return
         except LLMCallError:
             raise
         except Exception:
             logger.exception("Pipeline failed for question: %s", question)
-            subject = "event correlation" if trace is not None and trace.active else "query pipeline"
             yield Event(
                 invocation_id=ctx.invocation_id,
                 author=self.name,
-                message=_response_message(ctx, {"error": f"The {subject} failed unexpectedly. Please try again."}),
+                message=_response_message(ctx, {"error": "The query pipeline failed unexpectedly. Please try again."}),
             )
             return
 

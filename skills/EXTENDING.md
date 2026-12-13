@@ -231,6 +231,16 @@ the explicit words that identify it. Use an empty list for a family known to
 lack that evidence. Omitting a capability keeps the family eligible to compete
 for the question. These entries do not route the question or authorize a query.
 
+## Adding a new cross-source question
+
+1. Write or extend each source reference with its query shape and Interpretation.
+   Describe the link in the source and target references and include a worked example.
+2. Add routing rows that point to those references in `SKILL.md` §4. Register any
+   new index family or metric through its normal registry or catalog path.
+3. Add the field or label relationship to `references/source-links.json`. Use
+   `identity`, `lowercase`, `uppercase`, `strip_prefix_regex`, or `strip_suffix_regex`.
+   Test that the generated dependent filter uses the declared value from a real parent result.
+
 ## When Information Belongs in `SKILL.md` vs. a Reference
 
 Ask: is this true for every exporter and every backend, or only for some subset?

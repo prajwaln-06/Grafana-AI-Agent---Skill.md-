@@ -1,66 +1,93 @@
-# Event correlation demo against the running simulator
+# Event correlation on the running simulator
 
-The demo uses the simulator controller on `8000`, OpenSearch on `9250`, Prometheus on `9090`, and live Gemini. A scenario is one batch of test data added to those running services. The controller schedules it, the log generator indexes its events and jobs, and Prometheus stores the congestion readings it scrapes. [One-question-at-a-time instructions](MANUAL_QUERY_CHECKS.md)
+Use the existing OpenSearch and Prometheus data. Start the normal backend with
+`DEPENDENT_QUERY_RESOLUTION_ENABLED=true` and load `Ask-Check` from the
+[manual query checklist](MANUAL_QUERY_CHECKS.md). The example below was verified
+with real Gemini, OpenSearch on `9250`, and Prometheus on `9090`.
 
-## Check the simulator
+## Q1. Exact event, overlapping jobs, and congestion
 
-Check the running services first.
+```powershell
+Ask-Check 'COR-01' 'When the Slingshot edge link on port x1000c4r1j24p1 went down at 2026-12-13T13:00:34Z, which Slurm jobs were running and was its port congested?'
+```
 
-~~~powershell
-Invoke-RestMethod http://127.0.0.1:8000/correlation/topology
-Invoke-RestMethod http://127.0.0.1:9250/_cluster/health
-Invoke-RestMethod http://127.0.0.1:9090/-/ready
-(Invoke-RestMethod http://127.0.0.1:9090/api/v1/targets).data.activeTargets |
-    Where-Object { $_.labels.job -eq 'simulated_link_correlation' } |
-    Select-Object scrapeUrl, health, lastError
-~~~
+Expect three intents. The event query uses the supplied `Port`, `PortType=edge`,
+`PortState=LinkDown`, and equal inclusive `EventTimestamp` bounds. The job query
+uses the event's linked location and `start_time <= T < end_time`. The Prometheus
+query uses `location="x1000c4r1j24p1"` and `> 75` over `12:55:34Z` to `13:00:34Z`.
+Inspect `executed`, `execution_status`, and the actual rows and points below
+`execution`. If the simulator expired this data, use a retained event's port and
+occurrence time to run the same check.
 
-If the topology endpoint lists the Slurm mappings and the scrape target shows `up`, proceed with testing. The port-state and jobs indices are populated when the first scenario writes its evidence.
+## Q2. Exact port within a time range
 
-If the existing containers are stopped, start them from the simulator checkout and repeat the health checks.
+```powershell
+Ask-Check 'COR-02' 'Between 2026-12-13T12:58:34Z and 2026-12-13T13:02:34Z, find the edge link-down event on port x1000c4r1j24p1 and the jobs running when it happened.'
+```
 
-~~~powershell
-Set-Location 'D:\prom-simulator\prom-simulator'
-docker compose -f docker-compose.yml -f docker-compose.opensearch.yml start
-~~~
+Expect an inclusive occurrence-time search and a job lookup anchored to the
+returned event, provided it is the only candidate. A job ending exactly at the
+event time is excluded by the strict end bound.
 
-Use the following block when installing the correlation support into an already-running stack for the first time. The simulator checkout is at `D:\prom-simulator\prom-simulator` on branch `feat/simulator-correlation`.
+## Q3. Sample equal to the exercise threshold
 
-~~~powershell
-Set-Location 'D:\prom-simulator\prom-simulator'
-docker compose -f docker-compose.yml -f docker-compose.opensearch.yml up -d --build --no-deps sim-controller log-generator
-docker exec prom-simulator-prometheus-1 promtool check config /etc/prometheus/prometheus.yml
-docker kill --signal HUP prom-simulator-prometheus-1
-~~~
+Use a retained event whose port has readings of exactly `75` and no higher
+readings in the five minutes ending at the event. Confirm the sample directly
+in Prometheus with the same location selector and time range, omitting the
+threshold comparison for that coverage check.
 
-## Run all seven questions automatically
+```powershell
+$thresholdPort = Read-Host 'Full port identifier for the retained threshold event'
+$thresholdAt = Read-Host 'UTC occurrence time of that event'
+Ask-Check 'COR-03' "When the Slingshot edge link on port $thresholdPort went down at $thresholdAt, which Slurm jobs were running and was its port congested?"
+```
 
-In the agent checkout, use the project's Python environment and configure `GEMINI_API_KEY` in the environment or your `.env`. If the key is in another checkout, pass its path with `--env-file`. If the simulator controller requires an API key, set `SIM_API_KEY` in the shell.
+The Prometheus query should execute with `> 75` and return an empty result.
+The filtered result alone leaves data availability unknown.
 
-~~~powershell
-python .\scripts\demo_event_correlation.py
-~~~
+## Q4. Multiple events at one time
 
-The script starts a scenario unless you supply `--run-id`. It waits for the scheduled events, completed Slurm jobs, and stored Prometheus samples, then runs the questions through the regular agent API. The questions use the actual event times, ingestion time, and port identifiers from this simulator run. Use `--sim-url`, `--opensearch-url`, and `--prometheus-url` if your simulator uses different ports.
+```powershell
+$sharedAt = Read-Host 'A UTC occurrence time shared by several retained edge LinkDown events'
+Ask-Check 'COR-04' "When the Slingshot edge link went down at $sharedAt, which Slurm jobs were running on its connected node?"
+```
 
-| Case | Question | Expected evidence |
-| --- | --- | --- |
-| Q1 | Which Slurm jobs were running when the selected edge link went down, and was its port congested? | `completed`. The event's topology points to the expected Slurm node, the overlapping job is returned, and stored same-port samples of `100` are elevated. |
-| Q2 | Investigate the same port within the run's UTC search window. Which jobs were active? | `completed`. The search uses both window bounds. The overlapping job is returned and the job ending exactly at the event is excluded. |
-| Q3 | Investigate the threshold port at its event time. Was the port congested? | `completed`. OpenSearch finds the event. Prometheus returns stored samples of exactly `75` with an empty elevated series. |
-| Q4 | Investigate the LinkDown at the shared event time. | `needs_clarification`. Both candidate ports are shown and the workflow stops after the event search. |
-| Q5 | Investigate the positive port at its actual ingestion time. | `no_event`. The search uses `EventTimestamp`. |
-| Q6 | Investigate a nonexistent port at the shared event time. | `no_event`. Only the event search executes. |
-| Q7 | Which Slurm jobs were active when the Slingshot edge link went down yesterday? | `needs_input` with `time_required`. The request has no source queries. |
+Expect a clarification asking which event to use, with up to five candidates.
+The dependent job query has `executed: false`.
 
-The report is written to `testlogs/correlation_scenario_results.json`. Read `passed_count` for the number of cases whose assertions passed, `http_ok_count` for HTTP 200 responses, and `workflow_completed_count` for fully completed correlations. A clean seven-case run has counts of **7**, **7**, and **3**, respectively. `source_checks` records the samples read directly from Prometheus and the boundary jobs read from OpenSearch.
+## Q5. Ingestion time and occurrence time differ
 
-To replay Q3 using the same indexed events and stored samples, substitute a run ID still known to the controller.
+```powershell
+Ask-Check 'COR-05' 'When the edge link on port x1000c4r1j24p1 went down at 2026-12-13T13:00:37.608Z, which Slurm jobs were running on its connected node?'
+```
 
-~~~powershell
-python .\scripts\demo_event_correlation.py --run-id RUN_ID --case Q3 --report testlogs/correlation_q3_results.json
-~~~
+`13:00:37.608Z` is the recorded ingestion time of the Q1 event. Its occurrence
+time is `13:00:34Z`. The event search uses `EventTimestamp` and returns no event
+for that ingestion instant unless a separate event actually occurred then.
 
-Inspect `routing.plan` for the selected sources and `event_correlation.failure` if a stage stops. Q3 passes when the metric query executes and the response shows samples in the window with an empty elevated series.
+## Q6. Nonexistent port
 
-For manual testing, follow the checklist to prepare the scenario, start `run_server.py`, and send each question yourself. [Manual query checklist](MANUAL_QUERY_CHECKS.md) · [Correlation field and time rules](EVENT_CORRELATION.md)
+```powershell
+Ask-Check 'COR-06' 'When the Slingshot edge link on nonexistent port x9999c9r9j999p9 went down at 2026-12-13T13:00:34Z, which Slurm jobs were running on the connected node?'
+```
+
+Expect an executed empty event search and a skipped job lookup. The query should
+retain the full supplied port value.
+
+## Q7. Missing exact UTC time
+
+```powershell
+Ask-Check 'COR-07' 'Which Slurm jobs were running when the Slingshot edge link went down yesterday?'
+```
+
+Expect a request for an explicit UTC time or interval before any source query executes.
+
+To inspect any saved answer without sending another request:
+
+```powershell
+Show-Check Route
+Show-Check Queries
+Show-Check Results | Out-Host -Paging
+```
+
+[Source and interpretation rules](EVENT_CORRELATION.md)

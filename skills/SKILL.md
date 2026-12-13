@@ -969,39 +969,3 @@ values and documented links. If a required earlier lookup returns no usable
 entity, explain why the dependent lookup could not run. When several entities
 match a lookup that needs one, ask the user to choose before running its
 dependents. Describe results using the interpretation in the matched references.
-
-## 14. Slingshot LinkDown Correlation (opt-in)
-
-Route a read-only Slingshot edge-link investigation to the
-[correlation reference](references/event-correlation.md) as one intent.
-The investigation can ask about jobs, port congestion, or both. Route a plain
-log listing or count as an ordinary OpenSearch request. Apply the usual gates
-for write actions and prompt injection.
-
-Copy one explicit ISO-8601 UTC time ending in `Z` into both event-window
-bounds, or copy the two ordered UTC bounds of an inclusive window. Accept one
-exact value per explicit port, switch, or neighbor selector. The application
-asks for clarification when it cannot establish the time or a selector.
-Keep the correlation route when an investigation needs those details.
-Treat jobs and telemetry for the selected link event as parts of the same
-investigation. List unrelated questions or unsupported extra constraints in
-`unresolved_topics` so the response accounts for them.
-
-Use the supplied correlation source metadata to build `correlation_plan`.
-Always select the event reference. Select the Slurm reference for workload
-evidence, the metric reference for port congestion, or both for a combined
-investigation. The next stage receives the selected event and any required
-topology evidence when those become available.
-
-The Generator writes one source query at a time from the Router's selected
-reference. The Validator checks the draft's meaning against registered sources,
-live-resolved fields, and verified evidence values.
-The executor reads the sources and computes event selection, topology validity,
-job overlap, and sample evidence. A required stage failure stops the investigation.
-
-### Example questions
-
-- “When the Slingshot edge link went down at 2026-07-21T18:15:00Z, which Slurm jobs were running on the connected node, and was its port congested?”
-- “Investigate the LinkDown on Slingshot port `x1000c1r3j100p0` at 2026-07-21T18:15:00Z on switch `x1000c1r3b0`.”
-- “Correlate the Slingshot edge LinkDown between 2026-07-21T18:10:00Z and 2026-07-21T18:20:00Z for neighbor `x1000c1s0b0n1h0` with the jobs and port congestion.”
-- “Which jobs were active when the Slingshot edge link went down yesterday?” Ask for the UTC event timestamp or an inclusive UTC window.

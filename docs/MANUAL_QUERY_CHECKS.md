@@ -1,47 +1,20 @@
 # Manual backend query checks
 
-Keep your existing simulator running. Prepare one set of correlation test data, start `run_server.py`, and then paste the questions one at a time. Each case lists the query or outcome to inspect.
+Keep your existing simulator running. Start `run_server.py` and paste one question at a time. The agent sends each executed read to Prometheus or OpenSearch. An OpenSearch result-cache hit can return a previously fetched answer. Prometheus and OpenSearch plan-cache hits rerun the stored query.
 
-[Prepare test data](#terminal-1--prepare-one-correlation-scenario) · [Start the backend](#terminal-1--start-the-backend) · [Load the test command](#terminal-2--load-the-one-question-command) · [Prometheus](#1-prometheus-queries) · [Prometheus cache](#2-prometheus-plan-cache) · [OpenSearch](#3-opensearch-queries) · [OpenSearch caches](#4-opensearch-result-and-query-plan-caches) · [Correlation](#5-slingshot-slurm-and-prometheus-correlation) · [Grafana alerts](#6-grafana-alert-creation-for-prometheus-queries)
+[Start the backend](#terminal-1--start-the-backend) | [Load the test command](#terminal-2--load-the-one-question-command) | [Prometheus](#1-prometheus-queries) | [Prometheus cache](#2-prometheus-plan-cache) | [OpenSearch](#3-opensearch-queries) | [OpenSearch caches](#4-opensearch-result-and-query-plan-caches) | [Correlation](#5-slingshot-slurm-and-prometheus-correlation) | [Grafana alerts](#6-grafana-alert-creation-for-prometheus-queries)
 
-## Where the data comes from
+## Terminal 1 — Start the backend
 
-- **Existing simulator** means the Docker services already running on your machine. The controller is on `8000`, OpenSearch is on `9250`, and Prometheus is on `9090`.
-- **A new scenario** means one additional set of timestamped LinkDown events, Slurm job records, and congestion samples written alongside the data in those same services. The seven correlation questions use that scenario's exact timestamps and ports. The regular Prometheus and OpenSearch questions keep using the live data in those services.
-- **The simulator generates data from fixed scenario inputs.** Its topology config declares ports, Slurm identities, and sample values of 100, 75, 80, and 50. The controller defines job intervals relative to the event and the simulated job states. Each run uses a fresh ID and the simulator's clock. The log generator writes the events and jobs to OpenSearch, and Prometheus scrapes and stores the samples. These are simulated observations served by real backend services. [Simulator topology](D:/prom-simulator/prom-simulator/config/topology.yaml:76) · [Scenario generator](D:/prom-simulator/prom-simulator/sim_controller/correlation.py:49)
-- **The agent fetches data when a query executes.** It sends PromQL to Prometheus and DSL to OpenSearch. Correlation reads the indexed event and job documents and the stored Prometheus samples. It uses a configured topology mapping, an inclusive five-minute sample window, and a strict value greater than 75 rule. Unit tests retain their own fixtures. [Executor](../app/executor.py#L155) · [Correlation rules](../app/event_correlation/rules.py#L13)
-- **Cache and proposal behavior matters.** An OpenSearch result hit returns a previously fetched answer. A plan hit reruns the validated query against its datasource. Clarifications can stop before a data query. Grafana proposals return condition PromQL. Explicit confirmation sends the creation request to Grafana. [Agent cache handling](../app/agent.py#L210) · [Alert confirmation](../run_server.py#L300)
-- **Compare the query's meaning.** The expected fragments show which metric, scope, filters, aggregation, and time bounds to check. The model may produce an equivalent query, and label and field paths come from live discovery.
-
-## Terminal 1 — Prepare one correlation scenario
-
-Paste this block once for your manual test run. `--prepare` tells the controller to schedule the scenario, waits until OpenSearch and Prometheus have its evidence, and saves the topology and Q1–Q7 to a local file. It then exits. This step sends no questions to the agent or Gemini and leaves the simulator containers running. [Simulator health checks](CORRELATION_DEMO_TEST.md#check-the-simulator)
+In a PowerShell terminal, paste this block. It starts the normal backend from `run_server.py` on localhost port `8101`. If an earlier test backend is listening on `8101`, stop it first. Wait for `Uvicorn running on http://127.0.0.1:8101`, then leave Terminal 1 open for the manual tests.
 
 ~~~powershell
 Set-Location 'C:\Users\csepr\Downloads\Promethues-Opensearch\correlation-query-pipeline'
 $py = '..\Promethues-Opensearch\.venv\Scripts\python.exe'
 $cfg = '..\Promethues-Opensearch\.env'
-$testFile = Join-Path (Get-Location).Path 'testlogs\correlation_manual_session.json'
 $env:OPENSEARCH_URL = 'http://127.0.0.1:9250'
 $env:PROMETHEUS_URL = 'http://127.0.0.1:9090'
-
-& $py -u .\scripts\demo_event_correlation.py --env-file $cfg --prepare $testFile
-if ($LASTEXITCODE -ne 0) { throw 'Scenario preparation failed. Check the error above before continuing.' }
-~~~
-
-Continue when you see `Simulator run ... is ready. Saved topology and seven questions ...`.
-
-## Terminal 1 — Start the backend
-
-In the same terminal, paste this block. It starts the normal backend from `run_server.py` on localhost port `8101`. If an earlier test backend is listening on `8101`, stop it first. Wait for `Uvicorn running on http://127.0.0.1:8101`, then leave Terminal 1 open for the manual tests.
-
-~~~powershell
-$prepared = Get-Content -LiteralPath $testFile -Raw -Encoding UTF8 | ConvertFrom-Json
-$env:EVENT_CORRELATION_ENABLED = 'true'
-$env:EVENT_CORRELATION_CLUSTER = $prepared.cluster
-$env:EVENT_CORRELATION_OPENSEARCH_CLUSTER = $prepared.cluster
-$env:EVENT_CORRELATION_PROMETHEUS_CLUSTER = $prepared.cluster
-$env:EVENT_CORRELATION_TOPOLOGY_PATH = $testFile
+$env:DEPENDENT_QUERY_RESOLUTION_ENABLED = 'true'
 
 $env:OPENSEARCH_RESULT_CACHE_ENABLED = 'true'
 $env:OPENSEARCH_QUERY_PLAN_CACHE_ENABLED = 'true'
@@ -54,10 +27,6 @@ if (-not $env:GRAFANA_DEFAULT_FOLDER_UID) {
 & $py -m uvicorn run_server:app --env-file $cfg --host 127.0.0.1 --port 8101
 ~~~
 
-If you restart just the backend during testing, rerun this startup block in Terminal 1. The saved scenario file gives you the same seven questions and topology. Prepare another scenario when you want a new set of timestamps or when the previous evidence has expired from the data stores.
-
-If the backend was running before this update, restart it once to load the correlation source-reading output. Reuse your saved scenario.
-
 ## Terminal 2 — Load the one-question command
 
 Paste this once to load or replace `Ask-Check` in your testing terminal. Each call sends one POST, prints the selected route, generated queries, and execution summary, and saves the complete response in `$LastCheck`.
@@ -66,7 +35,7 @@ Paste this once to load or replace `Ask-Check` in your testing terminal. Each ca
 |---|---|
 | Prometheus and its plan cache | `result.execution.series[].points[]` has each timestamp and value. |
 | OpenSearch and its caches | `result.execution.hits`, `buckets`, or `series` has the returned rows, aggregations, or time series. `result.execution.metadata` shows whether a cache was used. |
-| Correlation | `result.event_correlation` has the selected event or candidates, topology, overlapping jobs, and metric findings. The `metric_query` entry in `result.event_correlation.executions` has the in-window Prometheus readings, including values at or below 75. |
+| Correlation | `result.results` lists each lookup's ask, reference, query, and execution status. Its `execution` block holds the returned rows or series. |
 | Grafana alerts | `result.alert_rule` has the proposal. The separate confirmation command prints Grafana's creation outcome. |
 
 For a multi-query response, each item in `result.results` has its own `execution`. Empty results and requests that need clarification show their status in the same output.
@@ -92,13 +61,13 @@ Show-Check Results | Out-Host -Paging
 Show-Check Full | Out-Host -Paging
 ~~~
 
-For correlation, select one stage when you want to inspect its query or evidence. The correlation route shows the selected skill and verified time and port or other selectors after the backend has been restarted with this update.
+For correlation, `Show-Check Route` prints the intent IDs. Pass one of those IDs to `-Stage`.
 
 ~~~powershell
-Show-Check Queries -Stage job_query
-Show-Check Results -Stage event_query | Out-Host -Paging
-Show-Check Results -Stage job_query | Out-Host -Paging
-Show-Check Results -Stage metric_query | Out-Host -Paging
+Show-Check Route
+$firstIntent = $LastCheck.result.results[0].intent_id
+Show-Check Queries -Stage $firstIntent
+Show-Check Results -Stage $firstIntent | Out-Host -Paging
 ~~~
 
 ## 1. Prometheus queries
@@ -612,79 +581,17 @@ Look for `@timestamp` covering the last 30 minutes. A hit is valid only if its p
 
 ## 5. Slingshot, Slurm, and Prometheus correlation
 
-Load the seven exact questions saved during preparation. They target this scenario's ports and actual event and ingestion times. Paste the individual Q1–Q7 commands after this block.
+Run the following question while the simulator retains the December 13 event.
+Use the [seven-question correlation demo](CORRELATION_DEMO_TEST.md) for the
+remaining manual checks and for selecting event times from an existing dataset.
 
 ~~~powershell
-$prepared = Get-Content -LiteralPath .\testlogs\correlation_manual_session.json -Raw -Encoding UTF8 | ConvertFrom-Json
-$corr = $prepared.questions
-Write-Host "Simulator run $($prepared.run_id)"
-$corr.PSObject.Properties | Select-Object Name, Value | Format-Table -Wrap
+Ask-Check 'COR-01' 'When the Slingshot edge link on port x1000c4r1j24p1 went down at 2026-12-13T13:00:34Z, which Slurm jobs were running and was its port congested?'
 ~~~
 
-The metric query for a completed case has the form `congestion_rxcongestion_cassini_blockedpercentage{location="<selected Port>"}[5m2ms]`. Check `result.event_correlation.generated_queries` and each stage's `executed` flag alongside the evidence. This workflow runs its staged queries separately from ordinary read caches.
-
-### Q1
-
-~~~powershell
-Ask-Check 'Q1' $corr.Q1
-~~~
-
-Expect all three queries. OpenSearch first filters `PortType=edge`, `PortState=LinkDown`, the exact `EventTimestamp`, and the positive port. It then searches `slurm_jobs-*` for the mapped `server_name` and `geoname` with `start_time <= event < end_time`. PromQL uses the selected port. The overlapping job and samples of `100` should be returned.
-
-
-### Q2
-
-~~~powershell
-Ask-Check 'Q2' $corr.Q2
-~~~
-
-Expect the Router to plan the event and Slurm queries. The event DSL uses an inclusive `EventTimestamp` range with the printed `gte` and `lte` bounds plus the positive port. The Slurm end-time range uses `gt`, which excludes the boundary job.
-
-
-### Q3
-
-~~~powershell
-Ask-Check 'Q3' $corr.Q3
-~~~
-
-Expect the Router to plan the event and Prometheus queries for the threshold port, with overall status `completed`. In `result.event_correlation`, expect `metric.sampling.presence` to be `present_in_window` and `metric.series` to be empty. The `metric_query` execution should show the stored source points at exactly `75`.
-
-
-### Q4
-
-~~~powershell
-Ask-Check 'Q4' $corr.Q4
-~~~
-
-Expect an event-only query with exact `EventTimestamp`, `PortType=edge`, and `PortState=LinkDown`. Both candidate ports should be returned with `needs_clarification`.
-
-
-### Q5
-
-~~~powershell
-Ask-Check 'Q5' $corr.Q5
-~~~
-
-Expect an event-only query on `EventTimestamp` using the time in the question, which is the document's actual ingestion time. Expect `no_event`.
-
-
-### Q6
-
-~~~powershell
-Ask-Check 'Q6' $corr.Q6
-~~~
-
-Expect an event-only query with the nonexistent port and exact event time. Expect `no_event`.
-
-
-### Q7
-
-~~~powershell
-Ask-Check 'Q7' $corr.Q7
-~~~
-
-Expect `needs_input` with `time_required`. No source query should execute.
-
+Expect an OpenSearch event query, an OpenSearch job query using the event's neighbor,
+and a five-minute Prometheus range query for the named port. Use `Show-Check Results`
+to inspect the actual backend rows and samples.
 
 ## 6. Grafana alert creation for Prometheus queries
 

@@ -222,18 +222,6 @@ class Settings(GeminiTransportSettings):
     prometheus_timeout_seconds: float = Field(default=15.0)
     opensearch_timeout_seconds: float = Field(default=15.0)
 
-    # --- Slingshot LinkDown correlation ---
-    event_correlation_enabled: bool = Field(
-        default=False, description="Enable the Router and staged source-query generation for Slingshot LinkDown investigations.")
-    event_correlation_cluster: str = Field(
-        default="training-cluster", description="Requested correlation dataset scope.")
-    event_correlation_opensearch_cluster: str = Field(
-        default="", description="Operator assertion for the dataset served by OPENSEARCH_URL, including both index families. Required for correlation.")
-    event_correlation_prometheus_cluster: str = Field(
-        default="", description="Operator assertion for the dataset served by PROMETHEUS_URL. Required for correlation.")
-    event_correlation_topology_path: str = Field(
-        default="", description="Path to the topology JSON fixture. Required for correlation.")
-
     # --- Grafana (alert-rule creation -- SKILL.md Section 12) ---
     alert_rule_creation_enabled: bool = Field(
         default=False,

@@ -55,10 +55,9 @@ def test_router_receives_link_endpoints_and_returns_the_models_multi_intent_plan
     ]}
     context = pipeline.PipelineContext()
     with patch.object(pipeline.llm_client, "call_llm_json", return_value=SimpleNamespace(parsed=expected)) as mock:
-        source = asyncio.run(pipeline.route_before_cache("Find this event, its jobs, and port congestion.",
-                                                        skill_index, settings, context))
-    assert source is None
-    assert context.routed_output == expected
+        result = asyncio.run(pipeline._run_router("Find this event, its jobs, and port congestion.",
+                                                  skill_index, settings, context))
+    assert result == expected
     assert mock.call_count == 1
     prompt = mock.call_args.kwargs["prompt"]
     assert "## 13. Multi-step Query Resolution" in prompt
