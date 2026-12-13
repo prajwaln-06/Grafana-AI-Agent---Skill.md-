@@ -7,6 +7,7 @@
       "domain_reference": "references/opensearch-logs/fabric-health.md",
       "enabled": true,
       "description": "Slingshot fabric health: heartbeat and fault documents",
+      "evidence_capabilities": {"heartbeat": ["heartbeat", "heartbeats"]},
       "routing_aliases": ["fabric health logs", "slingshot logs", "slingshot fabric health logs", "slingshot fabric health log events"],
       "date_rotation": {
         "style": "daily",
@@ -387,6 +388,7 @@
     {
       "pattern_id": "slingshot_portstate",
       "index_pattern": "slingshot_portstate",
+      "evidence_capabilities": {"heartbeat": []},
       "domain_reference": "references/opensearch-logs/slingshot-portstate.md",
       "enabled": true,
       "description": "Slingshot edge port-state events by occurrence time",
@@ -453,6 +455,7 @@
       "enabled": true,
       "description": "Slurm job records with one document per node location",
       "identity_fields": ["server_name", "job_id"],
+      "evidence_capabilities": {"heartbeat": []},
       "time_field": "start_time",
       "interval": {"start_field": "start_time", "end_field": "end_time"},
       "display_time_fields": [

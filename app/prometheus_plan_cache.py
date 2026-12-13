@@ -84,6 +84,7 @@ from typing import Any, Mapping
 from app import label_discovery, pipeline, prometheus_concepts as concepts, time_utils, validator
 from app.catalog import search as catalog_search
 from app.opensearch_catalog import plan_cache as _os_plan
+from app.query_provenance import has_fixed_promql_time
 from app.opensearch_catalog import query_cache as _qc
 
 logger = logging.getLogger(__name__)
@@ -177,6 +178,18 @@ def _is_relative(expr: Any) -> bool:
         return False
 
 
+def _fixed_time_reason(contract: dict) -> str:
+    if has_fixed_promql_time(contract["query"]):
+        return "the plan has an absolute PromQL @ time"
+    kind, *times = time_expr_of(contract)
+    if kind == "instant":
+        if times[0] is not None and not _is_relative(times[0]):
+            return "the plan has an absolute instant; only relative times are stored"
+    elif not all(_is_relative(t) for t in times[:2]):
+        return "the plan has no relative time window; only relative windows are stored"
+    return ""
+
+
 def plan_eligibility(executed: Any) -> str:
     """"" if this executed result may seed a plan, else why not. Correctness first, coverage second."""
     if not isinstance(executed, dict):
@@ -202,17 +215,9 @@ def plan_eligibility(executed: Any) -> str:
     if len(plan_metrics(executed)) > MAX_PLAN_METRICS:
         return "the plan names too many metrics"
     qtype = executed.get("query_type", "range")
-    tr = executed.get("time_range")
-    if qtype == "instant":
-        t = tr.get("time") if isinstance(tr, dict) else executed.get("time")
-        if t is not None and not _is_relative(t):
-            return "the plan has an absolute instant; only relative times are stored"
-    elif qtype == "range":
-        if not isinstance(tr, dict) or not (_is_relative(tr.get("from")) and _is_relative(tr.get("to"))):
-            return "the plan has no relative time window; only relative windows are stored"
-    else:
+    if qtype not in ("instant", "range"):
         return f"query_type {qtype!r} is not stored"
-    return ""
+    return _fixed_time_reason(executed)
 
 
 def _window_seconds(executed: dict) -> float | None:
@@ -476,6 +481,8 @@ def check_consistency(entry: PromPlanEntry) -> str | None:
             return "stored plan differs from the plan that was checked"
         if time_expr_of(contract) != f.time_expr:
             return "stored plan's time range differs from the plan that was checked"
+        if reason := _fixed_time_reason(contract):
+            return reason
         if entry.pattern_id != f.family:
             return "stored plan names a different family than the one that was checked"
         return None

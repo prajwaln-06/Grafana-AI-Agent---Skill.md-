@@ -153,6 +153,7 @@ class PatternEntry:
     routing_aliases: tuple[str, ...] = ()
     identity_fields: tuple[str, ...] = ()
     interval: IntervalPair | None = None
+    evidence_capabilities: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def max_window_seconds(self) -> int:
@@ -561,6 +562,13 @@ def _build_entry(raw: dict, index: int, skills_root: Path | None) -> PatternEntr
     date_rotation = raw.get("date_rotation", {})
     if not isinstance(sensitivity, dict) or not isinstance(date_rotation, dict):
         _fail(where, "'sensitivity' and 'date_rotation' must be objects when present")
+    capabilities = raw.get("evidence_capabilities", {})
+    if not isinstance(capabilities, dict) or any(
+        not _ROLE_NAME_RE.fullmatch(name) or not isinstance(terms, list)
+        or any(not isinstance(term, str) or not re.fullmatch(r"[a-z0-9]+", term) for term in terms)
+        or len(set(terms)) != len(terms) for name, terms in capabilities.items()
+    ):
+        _fail(where, "evidence_capabilities must map names to lists of distinct lowercase words")
 
     interval = None
     if "interval" in raw:
@@ -608,6 +616,7 @@ def _build_entry(raw: dict, index: int, skills_root: Path | None) -> PatternEntr
         routing_aliases=routing_aliases,
         identity_fields=tuple(identity_fields),
         interval=interval,
+        evidence_capabilities={name: tuple(terms) for name, terms in capabilities.items()},
     )
 
 

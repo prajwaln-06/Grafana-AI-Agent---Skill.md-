@@ -226,6 +226,11 @@ the strict end boundary and how missing ends are interpreted. Set an optional
 field. The duration selects indices only. With no duration, the whole
 registered pattern is searched.
 
+For semantic plan-cache checks, `evidence_capabilities` maps an evidence name to
+the explicit words that identify it. Use an empty list for a family known to
+lack that evidence. Omitting a capability keeps the family eligible to compete
+for the question. These entries do not route the question or authorize a query.
+
 ## When Information Belongs in `SKILL.md` vs. a Reference
 
 Ask: is this true for every exporter and every backend, or only for some subset?

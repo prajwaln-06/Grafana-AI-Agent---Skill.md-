@@ -134,8 +134,17 @@ _PROMQL_TOKENS = re.compile(
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\Z")
 
 
+def _prometheus_tokens(query: str) -> list[str]:
+    return [m[0] for m in _PROMQL_TOKENS.finditer(query) if not m[0].startswith("#")]
+
+
+def has_fixed_promql_time(query: str) -> bool:
+    tokens = _prometheus_tokens(query)
+    return any(token == "@" and _NUMBER.fullmatch(value) for token, value in zip(tokens, tokens[1:]))
+
+
 def _prometheus_literals(query: str):
-    tokens = [m[0] for m in _PROMQL_TOKENS.finditer(query) if not m[0].startswith("#")]
+    tokens = _prometheus_tokens(query)
     inside = False
     for i, token in enumerate(tokens):
         if token in ("{", "}"):

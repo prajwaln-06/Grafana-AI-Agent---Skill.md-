@@ -12,6 +12,10 @@
 | WP7 | Generic per-intent query, results, execution status, and interpretation. Run offline acceptance checks and request approval for the live simulator run. |
 | WP8 | Retire the legacy path after the acceptance checks and run the final code scan. |
 
+WP4-CACHE uses explicit registry evidence to distinguish a known lack of support
+from missing capability data. Both admission and reuse of Prometheus plans check
+for fixed numeric `@` evaluation times.
+
 Keep one commit per work package. Cache compatibility changes belong to WP4-CACHE. Changes beyond the approved validator bounds and the live acceptance run require explicit approval.
 
 ## WP2 metric evidence

@@ -118,7 +118,15 @@ def pattern_ambiguity(question: str, entry: "PlanEntry", registry, aliases) -> s
     stored_sig = query_cache.build_signature(question, own_items)
     # NFKC first, exactly as the matcher does, so a compatibility spelling (fullwidth letters, ...)
     # of an aliased word is seen here as well
-    stems = {query_cache._stem(t) for t in query_cache._TOKEN_RE.findall(unicodedata.normalize("NFKC", question))}
+    words = query_cache._TOKEN_RE.findall(unicodedata.normalize("NFKC", question).lower())
+    stems = {query_cache._stem(t) for t in words}
+    selected = registry.get(entry.pattern_id)
+    capabilities = {
+        name for pattern in registry.enabled_patterns for name, terms in pattern.evidence_capabilities.items()
+        if stems.intersection(query_cache._stem(term) for term in terms)
+    }
+    evidence = next(iter(capabilities)) if len(capabilities) == 1 else None
+    sourced = bool(selected and selected.evidence_capabilities.get(evidence))
     for p in registry.enabled_patterns:
         if p.pattern_id == entry.pattern_id:
             continue
@@ -129,6 +137,8 @@ def pattern_ambiguity(question: str, entry: "PlanEntry", registry, aliases) -> s
                 return f"pattern {p.pattern_id!r} interprets {stem!r} differently"
         names = [r.lower() for r in p.roles] + [f.lower() for f in p.queryable_fields]
         seen_by = (stored_sig.entities, query_cache.build_signature(question, their_items).entities)
+        if sourced and all(seen_by) and p.evidence_capabilities.get(evidence) == ():
+            continue
         for entities in seen_by:
             if all(any(ent in n for n in names) for ent in entities):    # vacuously true when none are named
                 why = "could equally own this question" if entities else "could own this question: it names no entity"

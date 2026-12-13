@@ -412,6 +412,17 @@ def test_ineligible_plans_are_refused(mutate, why):
     assert why in ppc.plan_eligibility(c)
 
 
+@pytest.mark.parametrize("query, cacheable", [
+    ("node_load1 @ 1797166834", False),
+    ("node_load1 @ -1.5e3", False),
+    ("node_load1 @ start()", True),
+    ('node_load1{instance="name @ 123"} # @ 123', True),
+])
+def test_numeric_promql_at_is_an_absolute_time_even_with_relative_contract(query, cacheable):
+    plan = {**instant_contract(query=query), "execution": {"execution_status": "success"}}
+    assert ppc.plan_eligibility(plan) == ("" if cacheable else "the plan has an absolute PromQL @ time")
+
+
 @pytest.mark.parametrize("contract, question", [
     (instant_contract(time_range={"time": "2026-12-13T13:00:34Z"}),
      "What was node load at 2026-12-13T13:00:34Z?"),

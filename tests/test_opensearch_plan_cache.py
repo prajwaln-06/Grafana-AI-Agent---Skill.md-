@@ -26,10 +26,6 @@ from tests.test_opensearch_result_cache import (
 
 Q_REWORDED = "Which switches are not reporting heartbeats?"
 Q_15 = "Which switches have stopped sending heartbeats in the last 15 minutes?"
-_HEARTBEAT_CACHE_REGRESSION = pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="WP1-CACHE-01: explicit heartbeat questions miss with shared entity fields; see docs/GENERIC_CORRELATION_WP1.md",
-)
 
 
 @pytest.fixture()
@@ -123,7 +119,6 @@ def test_exact_hit_ignores_case_punctuation_and_articles(monkeypatch, cluster, p
     assert run.pipeline_questions == [Q_BASE]
 
 
-@_HEARTBEAT_CACHE_REGRESSION
 def test_equivalent_reworded_question_hits_semantically_and_still_executes(monkeypatch, cluster, plan_only):
     run = primed(monkeypatch, cluster, plan_only)
     n = len(cluster.searches)
@@ -705,7 +700,6 @@ def test_the_pipeline_runs_when_the_pattern_is_ambiguous(monkeypatch, cluster, p
     assert run.pipeline_questions == [Q_BASE, Q_REWORDED] and plan_info(res) is None
 
 
-@_HEARTBEAT_CACHE_REGRESSION
 def test_a_sibling_that_cannot_ground_the_entities_does_not_block_semantic_reuse(monkeypatch, cluster, plan_only):
     _prime_cache(monkeypatch, cluster, plan_only)
     reg = _registry_with_sibling(plan_only, roles={}, queryable_fields=())
@@ -725,12 +719,22 @@ def test_a_sibling_that_grounds_the_entities_blocks_even_without_the_analysis(mo
     assert _lookup(plan_only, Q_BASE).hit.match == "exact"
 
 
-@_HEARTBEAT_CACHE_REGRESSION
 def test_shared_registry_allows_heartbeat_semantic_reuse(monkeypatch, cluster, plan_only):
     cache = _prime_cache(monkeypatch, cluster, plan_only)
     (entry,) = cache._entries.values()
     real = runtime.get_registry(plan_only)
     assert plan_cache.pattern_ambiguity(Q_REWORDED, entry, real, {}) is None
+
+
+def test_missing_evidence_capability_keeps_competing_source_in_scope(monkeypatch, cluster, plan_only):
+    cache = _prime_cache(monkeypatch, cluster, plan_only)
+    (entry,) = cache._entries.values()
+    real = runtime.get_registry(plan_only)
+    competitor = next(p for p in real.patterns if p.evidence_capabilities == {"heartbeat": ()}
+                      and "entity_switch" in p.roles)
+    unknown = dataclasses.replace(competitor, evidence_capabilities={})
+    registry = dataclasses.replace(real, patterns=tuple(unknown if p == competitor else p for p in real.patterns))
+    assert competitor.pattern_id in plan_cache.pattern_ambiguity(Q_REWORDED, entry, registry, {})
 
 
 def test_pattern_ambiguity_rules(monkeypatch, cluster, plan_only):
@@ -1041,7 +1045,6 @@ def test_normal_pipeline_runs_after_an_ambiguous_semantic_lookup(monkeypatch, cl
     assert plan_info(res2)["match"] == "exact" and len(run.pipeline_questions) == 2
 
 
-@_HEARTBEAT_CACHE_REGRESSION
 def test_semantic_reuse_still_works_when_no_competitor_can_own_the_question(monkeypatch, cluster, plan_only):
     run = primed(monkeypatch, cluster, plan_only)
     n = len(cluster.searches)
@@ -1060,9 +1063,9 @@ LOSES_SEMANTIC_REUSE = {
     "Which event codes recur most on each BMC?": "names no entity",              # BMC is a literal, not an entity
 }
 KEEPS_SEMANTIC_REUSE = [
-    pytest.param("Which switches have stopped sending heartbeats?", marks=_HEARTBEAT_CACHE_REGRESSION),
-    pytest.param("Which locations have stopped sending heartbeats?", marks=_HEARTBEAT_CACHE_REGRESSION),
-    pytest.param("Which switches have recurring heartbeat problems?", marks=_HEARTBEAT_CACHE_REGRESSION),
+    "Which switches have stopped sending heartbeats?",
+    "Which locations have stopped sending heartbeats?",
+    "Which switches have recurring heartbeat problems?",
     "Which switches in rack 5 have stopped sending heartbeats?",
 ]
 
