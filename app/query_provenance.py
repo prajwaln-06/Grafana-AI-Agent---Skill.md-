@@ -226,7 +226,7 @@ def _parent_values(parents, target: str, links: tuple[SourceLink, ...]):
 
 
 def validate_dependent_query(entry: dict, question: str, parents: list[dict], links: tuple[SourceLink, ...],
-                             *, required_values=()) -> str | None:
+                             *, required_values=(), required_bindings=()) -> str | None:
     """Return the first scope or provenance failure in an otherwise valid read."""
     source, query = (entry.get("data_source") or "").strip().lower(), entry.get("query")
     supplied, mapped = _parent_values(parents, entry.get("reference_used"), links)
@@ -245,6 +245,11 @@ def validate_dependent_query(entry: dict, question: str, parents: list[dict], li
     positive = {_typed(item.value) for item in literals if item.required_filter and _scalar(item.value)}
     if any(_typed(value) not in positive for value in required_values):
         return "Dependent query did not retain the resolved entity filter and could run unfiltered."
+    bound = {(item.kind, item.name, _typed(item.value)) for item in literals
+             if item.required_filter and _scalar(item.value)}
+    for kind, name, value in required_bindings:
+        if (kind, name, _typed(value)) not in bound:
+            return f"Dependent query needs an exact {kind} filter on {name!r} with the linked parent value."
     for item in literals:
         value = item.value
         if not _scalar(value):

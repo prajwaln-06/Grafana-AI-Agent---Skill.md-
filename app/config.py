@@ -471,28 +471,10 @@ class Settings(GeminiTransportSettings):
     # --- Dependency-aware compound query resolution ---
     dependent_query_resolution_enabled: bool = Field(
         default=False,
-        description="Feature flag for the opt-in path (see app/pipeline.py's module "
-                    "docstring, 'Dependency-aware compound query resolution') that lets a "
-                    "compound question's later query reuse the resolved result of an "
-                    "earlier query in the SAME question -- e.g. 'which node has the "
-                    "highest CPU utilization, and how much memory is available on that "
-                    "node?'. Defaults to OFF: while False, the Router prompt, the "
-                    "Generator prompt, the existing one-shot construction flow, and the "
-                    "flat (single-executor-pass) execution flow are all kept byte-for-"
-                    "byte unchanged -- there is zero prompt or control-flow change for a "
-                    "deployment that hasn't opted in. When True, the Router may annotate "
-                    "each matched reference with `intent_id`/`depends_on`; a genuine, "
-                    "validated dependency plan is resolved in stages (root intents, then "
-                    "each dependent intent generated/validated/executed once its parent's "
-                    "data is available) instead of a single flat Generator call, and the "
-                    "pipeline executes the result itself before returning (see "
-                    "`pipeline.ALREADY_EXECUTED_MARKER`, checked by app/agent.py so it "
-                    "never re-executes the same queries a second time). Invalid or absent "
-                    "dependency metadata for a given question -- incomplete tagging, an "
-                    "unknown `depends_on` id, a self-dependency, a cycle, or simply no "
-                    "question that declares one -- always degrades to exactly the "
-                    "existing flat path for that request, never a crash or a blocked "
-                    "request.",
+        json_schema_extra={"env_example": True},
+        description="Split compound reads into separately generated lookups. Declared source links allow "
+                    "a lookup to depend on executed evidence across backends. The sample configuration "
+                    "enables this for new deployments.",
     )
 
     @field_validator("opensearch_result_cache_aliases", "prometheus_query_plan_cache_aliases")

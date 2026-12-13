@@ -314,7 +314,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
-from app import executor, label_discovery, llm_client, query_provenance, validator
+from app import dependency_evidence, executor, label_discovery, llm_client, query_provenance, validator
 from app.opensearch_catalog import canonical as os_canonical, runtime as os_runtime
 from app.opensearch_catalog import timings as os_timings
 from app.opensearch_catalog.context import OpenSearchContext
@@ -460,7 +460,13 @@ async def run_pipeline(question: str, skill_index: SkillIndex, settings: Setting
     # everything else (absent/incomplete/cyclic dependency metadata ->
     # `None` -> falls straight through to the exact same flat path below).
     if settings.dependent_query_resolution_enabled and action_intent != _ALERT_ACTION_INTENT:
-        plan = _extract_dependency_plan(matched)
+        links = ()
+        if len(matched) > 1 and any(isinstance(item, dict) and item.get("depends_on") for item in matched):
+            try:
+                links = query_provenance.load_source_links(skill_index.skills_root)
+            except query_provenance.ProvenanceError as exc:
+                logger.warning("Cannot resolve source links: %s", exc)
+        plan = _extract_dependency_plan(matched, links)
         if plan is not None:
             return await _run_dependency_aware_pipeline(
                 question, matched, plan, panic_mode, action_intent, unresolved_topics,
@@ -475,7 +481,7 @@ async def run_pipeline(question: str, skill_index: SkillIndex, settings: Setting
 async def _resolve_matched_group(question: str, matched: list[dict], panic_mode: bool, action_intent: str,
                                   unresolved_topics: list[dict], skill_index: SkillIndex, settings: Settings,
                                   context: PipelineContext, catalog: Catalog | None,
-                                  stage_scope_text: str | None = None) -> dict:
+                                  stage_scope_text: str | None = None, allow_reroute: bool = True) -> dict:
     """The full Generator -> Level-1/2/3 catalog cascade -> deterministic-
     Validator pipeline for one group of matched references, resolved as a
     SINGLE flat Generator call (plus its Level-2/Level-3 retries, per this
@@ -499,18 +505,14 @@ async def _resolve_matched_group(question: str, matched: list[dict], panic_mode:
                 "data_source": "opensearch", "explanation": "OpenSearch field discovery is unavailable."}
 
     if not opensearch_only and generator_context.reference_universe_mismatch:
-        # Batch 3 (Phase 5): a confident catalog decision shares zero
-        # overlap with this reference universe's known_prometheus_metrics
-        # -- ordinary Level 1/2 (which only ever broadens WITHIN this same
-        # reference universe) cannot recover this by construction, so skip
-        # straight to Level 3 (a fresh, catalog-unnarrowed routing pass)
-        # rather than spending a Level-1/Level-2 attempt on a reference
-        # universe the catalog itself disagrees with.
-        logger.info(
-            "catalog_generator_candidates: reference-universe mismatch detected for question "
-            "%r -- skipping Level 1/2 and going directly to Level 3.", question,
-        )
-        return await _run_level3_fallback(question, skill_index, settings, context, catalog)
+        if not allow_reroute:
+            generator_context = _build_level2_generator_context(generator_context, matched, catalog)
+        else:
+            logger.info(
+                "catalog_generator_candidates: reference-universe mismatch detected for question "
+                "%r -- skipping Level 1/2 and going directly to Level 3.", question,
+            )
+            return await _run_level3_fallback(question, skill_index, settings, context, catalog)
 
     known_references = set(generator_context.reference_texts.keys()) | set(generator_context.overview_texts.keys())
     known_datasources = {(m.get("data_source") or "").strip().lower() for m in matched}
@@ -587,7 +589,7 @@ async def _resolve_matched_group(question: str, matched: list[dict], panic_mode:
         # -- see validator.py's `_check_candidate_scope`), so
         # `_contract_reports_unsupported_metric` is the only signal to
         # check here.
-        if not context.repair_used and _contract_reports_unsupported_metric(contract):
+        if allow_reroute and not context.repair_used and _contract_reports_unsupported_metric(contract):
             logger.info(
                 "catalog_generator_candidates: Level 2 was still insufficient for question %r -- "
                 "falling back to Level 3 (re-running the existing full, catalog-unnarrowed "
@@ -849,6 +851,8 @@ class DependencyPlan:
     roots: list[dict]
     dependent_order: list[dict]
     by_intent_id: dict[str, dict]
+    links: tuple[query_provenance.SourceLink, ...] = ()
+    explicit_asks: bool = False
 
 
 def _datasource_of(matched_reference: dict) -> str:
@@ -859,7 +863,7 @@ def _is_opensearch_only(matched: list[dict]) -> bool:
     return bool(matched) and all(_datasource_of(reference) == "opensearch" for reference in matched)
 
 
-def _extract_dependency_plan(matched: list[dict]) -> DependencyPlan | None:
+def _extract_dependency_plan(matched: list[dict], links: tuple[query_provenance.SourceLink, ...] = ()) -> DependencyPlan | None:
     """Deterministically validates the Router's optional `intent_id`/
     `depends_on` annotations on `matched_references` (see
     `_DEPENDENCY_ROUTER_ADDENDUM`). Returns `None` -- meaning "no usable
@@ -867,15 +871,14 @@ def _extract_dependency_plan(matched: list[dict]) -> DependencyPlan | None:
     path" -- for every one of the following, each logged so a genuine
     Router/prompt problem is visible without ever blocking the request:
 
-      - No entry declares a non-empty `depends_on` at all (the ordinary,
-        overwhelmingly common case -- most questions have no dependency).
+      - The response is single-intent, or has neither a complete set of
+        per-intent asks nor any dependencies.
       - Any entry is missing a usable string `intent_id`, or two entries
         share one (incomplete/ambiguous tagging).
       - Any `depends_on` entry is not a list, references an unknown
         `intent_id`, or names its own entry (self-dependency).
-      - A dependent and its parent route to different datasources (e.g. a
-        Prometheus parent feeding an OpenSearch dependent): a label value
-        of one backend is never assumed to equal a field value of another.
+      - A dependent and its parent route to different backends without a
+        declared link between their references.
       - The dependency graph contains a cycle (detected via a plain Kahn's-
         algorithm topological sort below; a cycle means the sort cannot
         place every intent, which is exactly the failure signal this
@@ -885,7 +888,8 @@ def _extract_dependency_plan(matched: list[dict]) -> DependencyPlan | None:
     `dependent_order` depends only on intents that appear earlier in
     `roots + dependent_order`.
     """
-    if not matched or not any(isinstance(m, dict) and m.get("depends_on") for m in matched):
+    explicit_asks = all(isinstance(m, dict) and isinstance(m.get("ask"), str) and m["ask"].strip() for m in matched)
+    if len(matched) < 2 or not (explicit_asks or any(isinstance(m, dict) and m.get("depends_on") for m in matched)):
         return None
 
     intent_ids: list[str] = []
@@ -923,21 +927,19 @@ def _extract_dependency_plan(matched: list[dict]) -> DependencyPlan | None:
                     "to the flat path for this question.", intent_id,
                 )
                 return None
-            if dep not in by_id:
+            if not isinstance(dep, str) or dep not in by_id:
                 logger.warning(
                     "dependent_query_resolution: intent %r declares depends_on %r, which is not "
                     "a known intent_id in this question -- falling back to the flat path.",
                     intent_id, dep,
                 )
                 return None
-            if _datasource_of(by_id[dep]) != _datasource_of(by_id[intent_id]):
-                # A parent's resolved entity is a label value of ITS backend. Nothing
-                # establishes that a Prometheus label value equals an OpenSearch field
-                # value (or vice versa) -- the OpenSearch overview forbids that
-                # inference -- so a cross-datasource dependency is never chained.
+            if (_datasource_of(by_id[dep]) != _datasource_of(by_id[intent_id])
+                    and not dependency_evidence.links_between(
+                        links, by_id[dep].get("reference_path"), by_id[intent_id].get("reference_path"))):
                 logger.warning(
-                    "dependent_query_resolution: intent %r (%s) depends on %r (%s); dependencies across "
-                    "datasources are not supported -- falling back to the flat path.",
+                    "dependent_query_resolution: intent %r (%s) depends on %r (%s) without a declared "
+                    "source link -- falling back to the flat path.",
                     intent_id, _datasource_of(by_id[intent_id]), dep, _datasource_of(by_id[dep]),
                 )
                 return None
@@ -967,17 +969,10 @@ def _extract_dependency_plan(matched: list[dict]) -> DependencyPlan | None:
         )
         return None
 
-    if not dependent_order_ids:
-        # Every entry technically has an intent_id, but nothing actually
-        # has a non-empty depends_on (can only happen if the loop above's
-        # early `any(...)` check somehow disagreed with this one -- kept
-        # as a defensive no-op path, never expected to trigger in
-        # practice).
-        return None
-
     roots = [by_id[i] for i in intent_ids if not (by_id[i].get("depends_on") or [])]
     dependent_order = [by_id[i] for i in dependent_order_ids]
-    return DependencyPlan(roots=roots, dependent_order=dependent_order, by_intent_id=by_id)
+    return DependencyPlan(roots=roots, dependent_order=dependent_order, by_intent_id=by_id,
+                          links=links, explicit_asks=explicit_asks)
 
 
 def _contract_needs_pause(contract: dict) -> bool:
@@ -1225,14 +1220,34 @@ def _reassemble_in_original_order(matched: list[dict], resolved_entries_by_id: d
 async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_entries_by_id: dict[str, dict],
                                     panic_mode: bool, action_intent: str, skill_index: SkillIndex,
                                     settings: Settings, context: PipelineContext,
-                                    catalog: Catalog | None) -> dict:
+                                    catalog: Catalog | None,
+                                    links: tuple[query_provenance.SourceLink, ...] = ()) -> dict:
     """Generate and validate one dependent intent at its routed reference."""
     intent_id = dep_matched["intent_id"]
     parent_ids = dep_matched.get("depends_on") or []
     parent_entries = [resolved_entries_by_id.get(pid) for pid in parent_ids]
-    resolved_values, parent_context_text = _summarize_parent_entries_for_prompt(parent_ids, parent_entries)
+    legacy_ids, legacy_parents = [], []
+    linked_notes, required_bindings = [], []
+    for parent_id, parent in zip(parent_ids, parent_entries):
+        source = parent or {}
+        source_links = dependency_evidence.links_between(links, source.get("reference_used"),
+                                                       dep_matched.get("reference_path"))
+        if source_links or _datasource_of(source) == "opensearch":
+            resolved = dependency_evidence.linked_parent(parent_id, source, source_links, skill_index)
+            if resolved.candidates is not None:
+                return {"status": "declined", "reason": "parameter_requires_clarification",
+                        "reference_used": dep_matched.get("reference_path"), "explanation": resolved.problem,
+                        "clarification": resolved.problem, "candidates": resolved.candidates}
+            if resolved.problem:
+                return _dependency_unresolved_entry(dep_matched, f"could not be queried. {resolved.problem}")
+            linked_notes.append(resolved.prompt)
+            required_bindings.extend(resolved.filters)
+        else:
+            legacy_ids.append(parent_id)
+            legacy_parents.append(parent)
+    resolved_values, parent_context_text = _summarize_parent_entries_for_prompt(legacy_ids, legacy_parents)
 
-    if not all(_resolve_parent_entity(pid, e)[0] is not None for pid, e in zip(parent_ids, parent_entries)):
+    if not all(_resolve_parent_entity(pid, e)[0] is not None for pid, e in zip(legacy_ids, legacy_parents)):
         # An unresolved parent supplies no entity filter for this read.
         logger.warning(
             "dependent_query_resolution: dependent intent %r has an unresolved parent (%s); not "
@@ -1244,9 +1259,12 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
             "(it is never run across every instance instead).",
         )
 
+    if linked_notes:
+        parent_context_text = "\n\n".join(filter(None, [parent_context_text, *linked_notes]))
+    ask = dep_matched.get("ask") or question
     generator_context = await asyncio.to_thread(
         _build_generator_context,
-        [dep_matched], skill_index, settings, question=question, catalog=catalog,
+        [dep_matched], skill_index, settings, question=ask, catalog=catalog,
     )
     if generator_context.reference_universe_mismatch:
         # No Level 3 for a single dependent intent -- Level 3 is a
@@ -1265,14 +1283,9 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
         catalog_status_by_metric = _catalog_status_by_metric(catalog)
     candidate_scope = {m["name"] for m in generator_context.metric_metadata} or None
 
-    try:
-        links = await asyncio.to_thread(query_provenance.load_source_links, skill_index.skills_root)
-    except query_provenance.ProvenanceError as exc:
-        return _dependency_unresolved_entry(dep_matched, f"could not load source links ({exc}).")
-
     async def generate(repair=None):
         return await _run_generator(
-            question, [dep_matched], panic_mode, generator_context, skill_index, settings, context,
+            ask, [dep_matched], panic_mode, generator_context, skill_index, settings, context,
             action_intent=action_intent, parent_context_text=parent_context_text,
             stage_scope_text=_dependent_stage_scope_text(dep_matched), repair=repair,
         )
@@ -1311,8 +1324,9 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
 
         # Check the model's literals; canonicalisation may add trusted registry defaults.
         failure = query_provenance.validate_dependent_query(
-            {**entry, "query": raw_contract.get("query")}, question, evidence, links,
-            required_values=resolved_values.values(),
+            {**entry, "query": raw_contract.get("query")},
+            "\n".join(filter(None, [context.previous_question, question])), evidence, links,
+            required_values=resolved_values.values(), required_bindings=required_bindings,
         )
         if failure is None:
             break
@@ -1408,6 +1422,56 @@ def _now_iso() -> str:
     return dt.isoformat().replace("+00:00", "Z")
 
 
+async def _run_intents(question: str, matched: list[dict], plan: DependencyPlan,
+                       panic_mode: bool, action_intent: str, unresolved_topics: list[dict],
+                       skill_index: SkillIndex, settings: Settings, context: PipelineContext,
+                       catalog: Catalog | None) -> dict:
+    """Generate each root separately, then execute the plan in dependency order."""
+    drafts = {}
+    resolved = {}
+    pause = False
+    parent_ids = {parent for intent in plan.dependent_order for parent in intent["depends_on"]}
+    for root in plan.roots:
+        root_id = root["intent_id"]
+        scope = (f"Resolve only intent {root_id!r} using reference {root['reference_path']!r}. "
+                 "Return one result with mode 'single'.")
+        if root_id in parent_ids:
+            scope += (" Another lookup needs evidence from this result. For document searches, return rows "
+                      "with the linked fields and occurrence times, report the exact total, and allow several "
+                      "matching rows to be distinguished. For a top or bottom series, use an instant query.")
+        draft = await _resolve_matched_group(root["ask"], [root], panic_mode, action_intent, [], skill_index,
+                                             settings, context, catalog, stage_scope_text=scope, allow_reroute=False)
+        if _index_executed_entries(draft, [root]) is None:
+            draft = _dependency_stage_failure("a lookup did not return one result for its routed reference.")
+        if _contract_needs_pause(draft):
+            resolved[root_id] = draft
+            pause = True
+            break
+        drafts[root_id] = draft
+
+    pending = list(matched)
+    while pending and not pause:
+        intent = next(item for item in pending if all(dep in resolved for dep in item.get("depends_on") or []))
+        pending.remove(intent)
+        intent_id = intent["intent_id"]
+        if intent_id in drafts:
+            result = await asyncio.to_thread(executor.execute_contract, drafts[intent_id], settings)
+        else:
+            result = await _resolve_dependent_entry(question, intent, resolved, panic_mode, action_intent,
+                                                    skill_index, settings, context, catalog, plan.links)
+        resolved[intent_id] = result
+        pause = _contract_needs_pause(result)
+
+    for intent in pending:
+        intent_id = intent["intent_id"]
+        if intent_id not in resolved:
+            draft = drafts.get(intent_id) or {}
+            resolved[intent_id] = {**draft, **_dependency_unresolved_entry(intent, "is waiting for clarification.")}
+    entries = [{k: v for k, v in resolved[intent["intent_id"]].items() if k != "mode"} for intent in matched]
+    entries.extend(_unmapped_entry_for(topic) for topic in unresolved_topics)
+    return {"mode": "multi", "results": entries, "synthesis": None, ALREADY_EXECUTED_MARKER: True}
+
+
 async def _run_dependency_aware_pipeline(question: str, matched: list[dict], plan: DependencyPlan,
                                           panic_mode: bool, action_intent: str, unresolved_topics: list[dict],
                                           skill_index: SkillIndex, settings: Settings, context: PipelineContext,
@@ -1429,6 +1493,10 @@ async def _run_dependency_aware_pipeline(question: str, matched: list[dict], pla
     result count or provenance, see `_index_executed_entries`) -- is a
     deterministic `validation_failed` result, never a flat fallback.
     """
+    if plan.explicit_asks:
+        return await _run_intents(question, matched, plan, panic_mode, action_intent, unresolved_topics,
+                                  skill_index, settings, context, catalog)
+
     root_contract = await _resolve_matched_group(
         question, plan.roots, panic_mode, action_intent, [], skill_index, settings, context, catalog,
         stage_scope_text=_root_stage_scope_text(plan.roots),
@@ -1479,7 +1547,7 @@ async def _run_dependency_aware_pipeline(question: str, matched: list[dict], pla
     for dep_matched in plan.dependent_order:
         entry = await _resolve_dependent_entry(
             question, dep_matched, resolved_entries_by_id, panic_mode, action_intent,
-            skill_index, settings, context, catalog,
+            skill_index, settings, context, catalog, plan.links,
         )
         resolved_entries_by_id[dep_matched["intent_id"]] = entry
 

@@ -57,6 +57,13 @@ cp .env.example .env                  # fill in a real GEMINI_API_KEY
 python run_server.py
 ```
 
+The sample configuration enables `DEPENDENT_QUERY_RESOLUTION_ENABLED=true` so
+compound questions can combine OpenSearch and Prometheus evidence. The Router
+selects each lookup, and the Generator receives the earlier results a lookup
+depends on. Use the registered links to extend the supported relationships.
+Set `DEPENDENT_QUERY_RESOLUTION_ENABLED=true` in an existing local `.env` to
+enable the same behavior.
+
 Then:
 
 **PowerShell (Windows):**

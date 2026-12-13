@@ -11,7 +11,7 @@ file differs from what this script would write.
     python scripts/generate_env_example.py --check  # exit 1 if it is out of date
 
 No value here is a secret: required settings are left empty, optional ones are
-shown commented out with their default.
+shown commented out with their default unless they declare an example value.
 """
 from __future__ import annotations
 
@@ -59,6 +59,8 @@ def render() -> str:
                 lines.append(f"# {chunk}")
         if info.is_required():
             lines.append(f"{env}=   # REQUIRED")
+        elif isinstance(info.json_schema_extra, dict) and "env_example" in info.json_schema_extra:
+            lines.append(f"{env}={_render_default(info.json_schema_extra['env_example'])}")
         else:
             default = info.default_factory() if info.default_factory is not None else info.default
             if default is PydanticUndefined:
