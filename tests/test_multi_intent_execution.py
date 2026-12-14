@@ -130,9 +130,9 @@ def test_generator_gets_one_ask_at_a_time_and_searches_both_backends(run, skill_
     assert result["results"][1]["execution"]["hit_count"] == 1
     assert result["results"][2]["execution"]["series"][0]["points"][0]["value"] == 100
     assert result["synthesis"] is None
-    for step, expected in zip(result["results"], route()["matched_references"], strict=True):
-        assert step["intent_id"] == expected["intent_id"] and step["ask"] == expected["ask"]
-        assert step["reference_used"] == expected["reference_path"] and step["depends_on"] == expected["depends_on"]
+    for i, (step, expected) in enumerate(zip(result["results"], route()["matched_references"], strict=True), 1):
+        assert step["intent_id"] == f"intent_{i}" and step["ask"] == expected["ask"]
+        assert step["reference_used"] == expected["reference_path"] and step["depends_on"] == (["intent_1"] if i == 2 else [])
         assert step["execution_status"] == "success" and step["executed"] is True
         assert step["interpretation"] == skill_index.read_reference(step["reference_used"]).split("## Interpretation\n")[1]
 
@@ -271,6 +271,17 @@ def test_replay_of_the_successful_live_model_responses(run, skills_root):
     assert [query[0] for query in queries] == ["slingshot_portstate", "slurm_jobs-*", "prometheus"]
     assert all(step["execution_status"] == "success" and step["executed"] for step in result["results"])
     assert result["results"][2]["time_range"] == {"from": f"{AT}-5m", "to": AT, "step": "15s"}
+
+
+def test_router_aliases_are_rewritten_even_when_a_model_id_looks_canonical(run):
+    routed = route()
+    event, jobs, metrics = routed["matched_references"]
+    event["intent_id"], jobs["intent_id"], metrics["intent_id"] = "lookup_a", "intent_1", "metric"
+    jobs["depends_on"] = ["lookup_a"]
+    result, calls, queries = run([routed, event_draft(), metric_draft(), job_draft()], [event_row()])
+    assert [entry["intent_id"] for entry in result["results"]] == ["intent_1", "intent_2", "intent_3"]
+    assert result["results"][1]["depends_on"] == ["intent_1"]
+    assert "Executed parent 'intent_1'" in calls[-1] and len(queries) == 3
 
 
 def test_data_only_extension_can_join_a_new_index(tmp_path, monkeypatch, skills_root, settings):

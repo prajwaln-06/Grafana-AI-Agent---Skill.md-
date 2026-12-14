@@ -453,7 +453,7 @@ async def run_pipeline(question: str, skill_index: SkillIndex, settings: Setting
         plan = _extract_dependency_plan(matched, links)
         if plan is not None:
             return await _run_dependency_aware_pipeline(
-                question, matched, plan, panic_mode, action_intent, unresolved_topics,
+                question, list(plan.by_intent_id.values()), plan, panic_mode, action_intent, unresolved_topics,
                 skill_index, settings, context, catalog,
             )
 
@@ -866,6 +866,16 @@ def _extract_dependency_plan(matched: list[dict], links: tuple[query_provenance.
                     intent_id, _datasource_of(by_id[intent_id]), dep, _datasource_of(by_id[dep]),
                 )
                 return None
+
+    canonical_ids = {original: f"intent_{position}" for position, original in enumerate(intent_ids, 1)}
+    by_id = {
+        canonical_ids[original]: {
+            **entry, "intent_id": canonical_ids[original],
+            "depends_on": [canonical_ids[parent] for parent in entry.get("depends_on") or []],
+        }
+        for original, entry in by_id.items()
+    }
+    intent_ids = list(by_id)
 
     # Kahn's algorithm: repeatedly resolve any intent whose dependencies
     # are already all resolved. If a full pass makes no progress before

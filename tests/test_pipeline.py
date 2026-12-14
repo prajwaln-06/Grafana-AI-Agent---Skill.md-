@@ -631,8 +631,9 @@ def test_dependency_plan_resolves_a_valid_chain():
           "intent_id": "q2", "depends_on": ["q1"]}
     plan = pipeline._extract_dependency_plan([q1, q2])
     assert plan is not None
-    assert plan.roots == [q1]
-    assert plan.dependent_order == [q2]
+    assert plan.roots == [{**q1, "intent_id": "intent_1"}]
+    assert plan.dependent_order == [{**q2, "intent_id": "intent_2", "depends_on": ["intent_1"]}]
+    assert q2["intent_id"] == "q2" and q2["depends_on"] == ["q1"]
 
 
 def test_router_prompt_includes_dependency_addendum_only_when_enabled(skill_index, settings):
@@ -1098,12 +1099,12 @@ def test_root_and_dependent_prompts_are_scoped_to_their_own_intent(skill_index):
 
     root_prompt, dependent_prompt = llm.prompts[1], llm.prompts[2]
     assert "ROOT STAGE" in root_prompt
-    assert f"intent 'cpu_util' -> {_CPU_REF}" in root_prompt
+    assert f"intent 'intent_1' -> {_CPU_REF}" in root_prompt
     assert "exactly 1 result object" in root_prompt and 'mode "single"' in root_prompt
     assert _MEM_REF not in root_prompt.split("STAGE SCOPE")[1]  # scope block never names the dependent part
 
     assert "DEPENDENT STAGE" in dependent_prompt
-    assert f"intent 'mem_avail' -> {_MEM_REF}" in dependent_prompt
+    assert f"intent 'intent_2' -> {_MEM_REF}" in dependent_prompt
     assert "exactly ONE result object" in dependent_prompt
     assert 'node_id="node-00"' in dependent_prompt  # entity resolved from the executed root
 

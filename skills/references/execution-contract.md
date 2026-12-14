@@ -80,3 +80,5 @@ Check `execution_status` for errors and for lookups that did not run. Rows,
 series, and buckets keep the ordinary shape under `execution`. The
 `interpretation` field contains the matched reference's Interpretation text
 when it has one. A clarification includes its candidate evidence when available.
+The backend assigns `intent_1`, `intent_2`, and so on in the Router's plan order
+and rewrites `depends_on` to use those IDs.

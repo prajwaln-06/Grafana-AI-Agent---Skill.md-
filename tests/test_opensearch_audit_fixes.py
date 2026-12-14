@@ -491,7 +491,8 @@ def test_dependency_within_one_datasource_is_still_planned():
          {"reference_path": "references/node-exporter/cpu.md", "data_source": "prometheus", "intent_id": "b",
           "depends_on": ["a"]}]
     plan = pipeline._extract_dependency_plan(m)
-    assert plan is not None and [d["intent_id"] for d in plan.dependent_order] == ["b"]
+    assert plan is not None and [d["intent_id"] for d in plan.dependent_order] == ["intent_2"]
+    assert plan.dependent_order[0]["depends_on"] == ["intent_1"]
 
 
 def _recurrence_entry():
