@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import label_discovery, opensearch_client, pipeline, prometheus_client, query_provenance
+from app import executor, label_discovery, opensearch_client, pipeline, prometheus_client, query_provenance
 from app.catalog.loader import load_catalog
 from app.catalog.rules import apply_rules
 from app.opensearch_catalog import runtime as os_runtime
@@ -181,6 +181,57 @@ def test_unknown_time_requires_clarification_before_any_execution(run):
     result, calls, queries = run([routed, draft], [], question="Which jobs were running when the edge went down yesterday?")
     assert not queries and len(calls) == 2
     assert "exact UTC timestamp" in result["results"][0]["explanation"]
+
+
+@pytest.mark.parametrize("when, lower, upper", [
+    ("yesterday", "2025-02-12T00:00:00Z", "2025-02-12T23:59:59Z"),
+    ("last night", "now-1d/d", "now-1d/d"),
+    ("this morning", "now/d", "now"),
+    ("last hour", "now-1h", "now"),
+])
+def test_untrusted_prerequisite_time_repairs_once_then_clarifies(run, when, lower, upper):
+    routed = route()
+    # The Router's paraphrase is model output, too.
+    routed["matched_references"][0]["ask"] = f"Find the event between {lower} and {upper}."
+    draft = event_draft()
+    draft["query"]["query"]["bool"]["filter"][-1] = {"range": {"EventTimestamp": {"gte": lower, "lte": upper}}}
+    question = f"Which jobs were running when the edge link went down {when}?"
+    result, calls, queries = run([routed, draft, draft], [], question=question)
+    assert not queries and len(calls) == 3
+    assert "Your previous answer was rejected" in calls[-1]
+    step = result["results"][0]
+    assert step["reason"] == "parameter_requires_clarification" and step["query"] is None
+    assert "exact UTC instant" in step["clarification"] and not step["executed"]
+
+
+def test_prerequisite_can_use_a_supplied_exact_interval(run):
+    start = "2026-12-13T12:55:34Z"
+    end = "2026-12-13T13:05:34Z"
+    draft = event_draft()
+    draft["query"]["query"]["bool"]["filter"][-1] = {"range": {"EventTimestamp": {"gte": start, "lte": end}}}
+    routed = route()
+    routed["matched_references"].pop()
+    result, _, queries = run([routed, draft, job_draft()], [event_row()],
+                             question=f"Find the event and jobs between {start} and {end}.")
+    assert len(queries) == 2 and all(step["executed"] for step in result["results"])
+
+
+def test_missing_prerequisite_time_is_a_clarification_when_generator_returns_unmapped(run):
+    draft = {"mode": "single", "status": "unmapped", "explanation": "The event time is required."}
+    result, calls, queries = run([route(), draft], [], question="Which jobs were running during the outage yesterday?")
+    assert not queries and len(calls) == 2
+    step = result["results"][0]
+    assert step["reason"] == "parameter_requires_clarification" and "exact UTC" in step["clarification"]
+
+
+def test_standalone_controller_log_query_still_uses_yesterday_date_math(run, settings):
+    ref = "references/opensearch-logs/controller-log.md"
+    routed = {"matched_references": [{"reference_path": ref, "data_source": "opensearch"}]}
+    draft = search_draft(ref, "controller_log", [{"range": {"@timestamp": {"gte": "now-1d/d", "lte": "now-1d/d"}}}])
+    result, _, queries = run([routed, draft], [], question="Which controller logs were reported yesterday?")
+    executed = executor.execute_contract(result, settings)
+    assert executed["execution"]["execution_status"] == "success"
+    assert queries[0][1]["query"] == draft["query"]["query"]
 
 
 def test_invented_job_join_gets_one_repair_and_never_reaches_opensearch(run):

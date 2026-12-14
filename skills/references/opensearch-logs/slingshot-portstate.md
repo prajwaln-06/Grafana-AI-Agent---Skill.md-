@@ -54,9 +54,10 @@ state directly. Use other evidence to assess the operational consequences.
 
 Ingestion may occur after the transition. Use the occurrence timestamp for
 event selection, and display ingestion time only when relevant.
-When selecting one occurrence to feed another lookup, ask for the exact UTC
-instant or UTC start and end if neither was supplied. A date description such
-as “yesterday” does not identify the instant needed for that investigation.
+When selecting an occurrence to feed another lookup, use exact UTC timestamps
+from the question or an executed prerequisite. A relative period such as
+“yesterday” requires clarification. Ask for the exact UTC instant or UTC start
+and end before executing the lookup.
 
 ## Safe Projection
 

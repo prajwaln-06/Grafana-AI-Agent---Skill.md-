@@ -225,6 +225,36 @@ def _parent_values(parents, target: str, links: tuple[SourceLink, ...]):
     return supplied, mapped
 
 
+def validate_parent_time_bounds(entry: dict, question: str, parents=()) -> str | None:
+    """Require a lookup's evaluation time to come from supplied or executed evidence."""
+    source = (entry.get("data_source") or "").strip().lower()
+    if source == "opensearch":
+        bounds = [item.value for item in _opensearch_literals(entry.get("query")) if item.kind == "time"]
+    elif source == "prometheus":
+        time_range = entry.get("time_range")
+        time_range = time_range if isinstance(time_range, dict) else {}
+        keys = ("time",) if entry.get("query_type") == "instant" else ("from", "to")
+        bounds = [time_range.get(key, entry.get(key)) for key in keys]
+        if has_fixed_promql_time(entry.get("query") or ""):
+            return "Use exact UTC literals in the lookup's bounds; a numeric evaluation-time override is not grounded."
+    else:
+        bounds = []
+
+    if not bounds:
+        return "A lookup that supplies evidence to another lookup requires exact UTC time bounds."
+    supplied, _ = _parent_values(parents, entry.get("reference_used"), ())
+    for bound in bounds:
+        try:
+            fixed = time_utils.parse_fixed_time(bound)
+        except time_utils.TimeParseError:
+            fixed = None
+        if fixed is None or fixed.has_offset:
+            return "A prerequisite lookup needs literal UTC timestamps; relative times and offsets cannot select it."
+        if _typed(fixed.anchor) not in supplied and not _mentioned(question, fixed.anchor):
+            return "An exact UTC time bound was absent from the original question and executed parent evidence."
+    return None
+
+
 def validate_dependent_query(entry: dict, question: str, parents: list[dict], links: tuple[SourceLink, ...],
                              *, required_values=(), required_bindings=()) -> str | None:
     """Return the first scope or provenance failure in an otherwise valid read."""

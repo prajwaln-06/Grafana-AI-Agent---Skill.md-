@@ -702,7 +702,7 @@ def test_dependency_aware_end_to_end_happy_path(skill_index):
         "measurement_used": {"type": "raw_metric", "name": "node_cpu_seconds_total", "source_metrics": []},
         "data_source": "prometheus",
         "query": 'topk(1, 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100))',
-        "query_type": "instant", "time_range": {"time": "now"}, "explanation": "root",
+        "query_type": "instant", "time_range": {"time": "2026-12-13T13:00:34Z"}, "explanation": "root",
     }
     dependent_contract = {
         "mode": "single", "status": "ok", "reference_used": "references/node-exporter/memory.md",
@@ -730,7 +730,7 @@ def test_dependency_aware_end_to_end_happy_path(skill_index):
          patch.object(prometheus_client, "query_instant", return_value=root_outcome), \
          patch.object(prometheus_client, "query_range", return_value=dep_outcome):
         result = _run(pipeline.run_pipeline(
-            "which node has the highest CPU utilization, and how much memory is available on that node?",
+            "which node had the highest CPU utilization at 2026-12-13T13:00:34Z, and how much memory is available on that node?",
             skill_index, enabled,
         ))
 
@@ -767,7 +767,7 @@ def test_dependent_query_that_drops_the_resolved_filter_is_never_executed(skill_
         "measurement_used": {"type": "raw_metric", "name": "node_cpu_seconds_total", "source_metrics": []},
         "data_source": "prometheus",
         "query": 'topk(1, 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100))',
-        "query_type": "instant", "time_range": {"time": "now"}, "explanation": "root",
+        "query_type": "instant", "time_range": {"time": "2026-12-13T13:00:34Z"}, "explanation": "root",
     }
     # Forgets the instance="node-7:9100" filter entirely -- unsafe.
     unfiltered_dependent_contract = {
@@ -792,7 +792,7 @@ def test_dependent_query_that_drops_the_resolved_filter_is_never_executed(skill_
          patch.object(prometheus_client, "query_instant", return_value=root_outcome), \
          patch.object(prometheus_client, "query_range") as mock_range:
         result = _run(pipeline.run_pipeline(
-            "which node has the highest CPU utilization, and how much memory is available on that node?",
+            "which node had the highest CPU utilization at 2026-12-13T13:00:34Z, and how much memory is available on that node?",
             skill_index, enabled,
         ))
 
@@ -829,7 +829,7 @@ def test_dependent_whose_parent_failed_to_execute_gets_a_deterministic_fallback_
         "measurement_used": {"type": "raw_metric", "name": "node_cpu_seconds_total", "source_metrics": []},
         "data_source": "prometheus",
         "query": 'topk(1, 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100))',
-        "query_type": "instant", "time_range": {"time": "now"}, "explanation": "root",
+        "query_type": "instant", "time_range": {"time": "2026-12-13T13:00:34Z"}, "explanation": "root",
     }
     # Deliberately broken (missing required 'query') so validation fails.
     broken_dependent_contract = {
@@ -849,7 +849,7 @@ def test_dependent_whose_parent_failed_to_execute_gets_a_deterministic_fallback_
          patch.object(label_discovery, "discover_label_details_for_metrics", return_value=label_details), \
          patch.object(prometheus_client, "query_instant", return_value=root_outcome):
         result = _run(pipeline.run_pipeline(
-            "which node has the highest CPU utilization, and how much memory is available on that node?",
+            "which node had the highest CPU utilization at 2026-12-13T13:00:34Z, and how much memory is available on that node?",
             skill_index, enabled,
         ))
 
@@ -906,7 +906,7 @@ def test_dependency_path_falls_back_to_flat_when_root_needs_clarification(skill_
                        side_effect=[router_resp, MagicMock(parsed=ambiguous_root_contract), MagicMock(parsed=flat_fallback_contract)]), \
          patch.object(label_discovery, "discover_label_details_for_metrics", return_value=label_details):
         result = _run(pipeline.run_pipeline(
-            "which node has the highest CPU utilization, and how much memory is available on that node?",
+            "which node had the highest CPU utilization at 2026-12-13T13:00:34Z, and how much memory is available on that node?",
             skill_index, enabled,
         ))
 
@@ -925,7 +925,7 @@ def test_dependency_path_falls_back_to_flat_when_root_needs_clarification(skill_
 
 import pytest  # noqa: E402
 
-_Q = "which node has the highest CPU utilization, and how much memory is available on that node?"
+_Q = "which node had the highest CPU utilization at 2026-12-13T13:00:34Z, and how much memory is available on that node?"
 _CPU_REF = "references/node-exporter/cpu.md"
 _MEM_REF = "references/node-exporter/memory.md"
 _OVERVIEW_REF = "references/node-exporter/overview.md"
@@ -973,7 +973,7 @@ def _cpu_contract(**overrides):
         "mode": "single", "status": "ok", "reference_used": _CPU_REF,
         "measurement_used": {"type": "raw_metric", "name": "node_cpu_seconds_total", "source_metrics": []},
         "data_source": "prometheus", "query": _ROOT_QUERY, "query_type": "instant",
-        "time_range": {"time": "now"}, "explanation": "root",
+        "time_range": {"time": "2026-12-13T13:00:34Z"}, "explanation": "root",
     }
     contract.update(overrides)
     return contract

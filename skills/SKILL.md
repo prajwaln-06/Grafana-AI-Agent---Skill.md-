@@ -950,11 +950,16 @@ create a dependency. A cross-backend dependency requires one of the declared
 source links in the routing prompt. Never create a cycle. Single-lookups use
 the ordinary response shape. Alert proposals use their dedicated procedure.
 
-For example, "Which node has the highest CPU utilization, and how much memory
-is available on that node?" routes to CPU and memory. The memory lookup depends
-on the CPU lookup. The first query uses an instant top-one result so the
-application can resolve one node. A request for CPU and memory on a named node
-can run both lookups independently.
+Every lookup that supplies evidence to a later lookup uses exact UTC literals
+for its evaluation time or interval. Copy them from the user's question or a
+required earlier result. When the question gives a relative period or no exact
+time, ask for the UTC instant or exact UTC start and end. Wait for clarification
+before executing queries. Standalone reads follow the ordinary time rules.
+
+For example, a request for the node with the highest CPU utilization at an
+exact UTC instant and the memory available on that node routes to CPU and
+memory. The first query uses an instant top-one result to resolve one node.
+A request for CPU and memory on a named node can run both lookups independently.
 
 For an event investigation that names a port and exact UTC time, route the
 selection of the event, the lookup of work on its connected node, and the

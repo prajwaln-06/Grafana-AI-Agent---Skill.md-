@@ -109,6 +109,20 @@ def parse_fixed_time(expr: str) -> FixedTime | None:
     return FixedTime(instant, anchor, amount is not None)
 
 
+def has_exact_utc_literal(text: str) -> bool:
+    """Whether text supplies a standalone, parseable UTC instant."""
+    for match in _FIXED_RE.finditer(text):
+        before, after = text[max(0, match.start() - 1):match.start()], text[match.end():match.end() + 1]
+        if match["amount"] or any(ch.isalnum() or ch in "_+-/" for ch in before + after):
+            continue
+        try:
+            if parse_fixed_time(match[0]) is not None:
+                return True
+        except TimeParseError:
+            continue
+    return False
+
+
 def resolve_time(expr: str, reference: datetime = None, *, allow_legacy_iso: bool = False) -> datetime:
     """Resolve fixed and relative expressions, preserving OpenSearch's legacy ISO bounds."""
     fixed = parse_fixed_time(expr)

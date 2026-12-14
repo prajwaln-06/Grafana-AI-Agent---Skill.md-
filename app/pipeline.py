@@ -314,7 +314,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
-from app import dependency_evidence, executor, label_discovery, llm_client, query_provenance, validator
+from app import dependency_evidence, executor, label_discovery, llm_client, query_provenance, time_utils, validator
 from app.opensearch_catalog import canonical as os_canonical, runtime as os_runtime
 from app.opensearch_catalog import timings as os_timings
 from app.opensearch_catalog.context import OpenSearchContext
@@ -465,7 +465,8 @@ async def run_pipeline(question: str, skill_index: SkillIndex, settings: Setting
 async def _resolve_matched_group(question: str, matched: list[dict], panic_mode: bool, action_intent: str,
                                   unresolved_topics: list[dict], skill_index: SkillIndex, settings: Settings,
                                   context: PipelineContext, catalog: Catalog | None,
-                                  stage_scope_text: str | None = None, allow_reroute: bool = True) -> dict:
+                                  stage_scope_text: str | None = None, allow_reroute: bool = True,
+                                  parent_time_check: tuple[str, set[int]] | None = None) -> dict:
     """The full Generator -> Level-1/2/3 catalog cascade -> deterministic-
     Validator pipeline for one group of matched references, resolved as a
     SINGLE flat Generator call (plus its Level-2/Level-3 retries, per this
@@ -481,6 +482,7 @@ async def _resolve_matched_group(question: str, matched: list[dict], panic_mode:
         _build_generator_context, matched, skill_index, settings, question=question, catalog=catalog,
         retained_labels=not allow_reroute)
     opensearch_only = _is_opensearch_only(matched)
+    can_reroute = allow_reroute and parent_time_check is None
 
     os_ctx = generator_context.opensearch
     if opensearch_only and os_ctx and (os_ctx.error or (
@@ -490,7 +492,7 @@ async def _resolve_matched_group(question: str, matched: list[dict], panic_mode:
                 "data_source": "opensearch", "explanation": "OpenSearch field discovery is unavailable."}
 
     if not opensearch_only and generator_context.reference_universe_mismatch:
-        if not allow_reroute:
+        if not can_reroute:
             generator_context = _build_level2_generator_context(generator_context, matched, catalog)
         else:
             logger.info(
@@ -532,7 +534,7 @@ async def _resolve_matched_group(question: str, matched: list[dict], panic_mode:
     contract, merged, validated = await _run_generation_attempt(
         question, matched, panic_mode, generator_context, skill_index, settings, context, action_intent,
         unresolved_topics, candidate_metric_scope=level1_candidate_scope, validator_kwargs=validator_kwargs,
-        stage_scope_text=stage_scope_text,
+        stage_scope_text=stage_scope_text, parent_time_check=parent_time_check,
     )
 
     # Batch 2 (Phase 4): Level-1 -> Level-2 fallback. Only ever considered
@@ -554,7 +556,7 @@ async def _resolve_matched_group(question: str, matched: list[dict], panic_mode:
         contract, merged, validated = await _run_generation_attempt(
             question, matched, panic_mode, level2_context, skill_index, settings, context, action_intent,
             unresolved_topics, candidate_metric_scope=None, validator_kwargs=validator_kwargs,
-            stage_scope_text=stage_scope_text,
+            stage_scope_text=stage_scope_text, parent_time_check=parent_time_check,
         )
 
         # Batch 3 (Phase 5): Level-2 -> Level-3 fallback. The ONLY trigger:
@@ -574,7 +576,7 @@ async def _resolve_matched_group(question: str, matched: list[dict], panic_mode:
         # -- see validator.py's `_check_candidate_scope`), so
         # `_contract_reports_unsupported_metric` is the only signal to
         # check here.
-        if allow_reroute and not context.repair_used and _contract_reports_unsupported_metric(contract):
+        if can_reroute and not context.repair_used and _contract_reports_unsupported_metric(contract):
             logger.info(
                 "catalog_generator_candidates: Level 2 was still insufficient for question %r -- "
                 "falling back to Level 3 (re-running the existing full, catalog-unnarrowed "
@@ -1142,7 +1144,8 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
                                     panic_mode: bool, action_intent: str, skill_index: SkillIndex,
                                     settings: Settings, context: PipelineContext,
                                     catalog: Catalog | None,
-                                    links: tuple[query_provenance.SourceLink, ...] = ()) -> dict:
+                                    links: tuple[query_provenance.SourceLink, ...] = (), *,
+                                    supplies_evidence: bool = False) -> dict:
     """Generate and validate one dependent intent at its routed reference."""
     intent_id = dep_matched["intent_id"]
     parent_ids = dep_matched.get("depends_on") or []
@@ -1216,6 +1219,8 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
 
     raw_contract = await generate()
     evidence = [entry for entry in parent_entries if entry is not None]
+    evidence_question = "\n".join(filter(None, [context.previous_question, question]))
+    rejected_time = False
     while True:
         normalized = _normalize_then_canonicalise(raw_contract, generator_context.opensearch)
         validated = validator.validate_contract(
@@ -1231,6 +1236,8 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
         )
         if not validated.passed:
             logger.warning("Dependent intent %r failed validation: %s", intent_id, validated.reason)
+            if rejected_time:
+                return _parent_time_clarification()
             return _dependency_unresolved_entry(dep_matched, f"could not be validated ({validated.reason}).")
 
         if normalized.get("mode") == "multi":
@@ -1244,18 +1251,25 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
                 dep_matched, f"claimed an unexpected reference ({used!r}) instead of its routed one.",
             )
         if entry.get("status") not in executor.EXECUTABLE_STATUSES:
+            if rejected_time:
+                return _parent_time_clarification()
             break
 
         # Check the model's literals; canonicalisation may add trusted registry defaults.
-        failure = query_provenance.validate_dependent_query(
-            {**entry, "query": raw_contract.get("query")},
-            "\n".join(filter(None, [context.previous_question, question])), evidence, links,
+        original = {**entry, "query": raw_contract.get("query")}
+        time_failure = query_provenance.validate_parent_time_bounds(original, evidence_question, evidence) \
+            if supplies_evidence else None
+        rejected_time |= time_failure is not None
+        failure = time_failure or query_provenance.validate_dependent_query(
+            original, evidence_question, evidence, links,
             required_values=resolved_values.values(), required_bindings=required_bindings,
         )
         if failure is None:
             break
         logger.warning("Dependent intent %r failed provenance validation: %s", intent_id, failure)
         if context.repair_used:
+            if time_failure:
+                return _parent_time_clarification()
             return {
                 **entry,
                 "execution": {
@@ -1346,6 +1360,12 @@ def _now_iso() -> str:
     return dt.isoformat().replace("+00:00", "Z")
 
 
+def _parent_time_clarification() -> dict:
+    ask = "Please provide an exact UTC instant or the exact UTC start and end timestamps."
+    return {"mode": "single", "status": "declined", "reason": "parameter_requires_clarification",
+            "explanation": ask, "clarification": ask, "metadata": {"validation_rule": "parent_time_provenance"}}
+
+
 def _intent_result(intent: dict, result: dict, skill_index: SkillIndex) -> dict:
     reference = intent["reference_path"]
     text = skill_index.read_reference(reference)
@@ -1375,6 +1395,7 @@ async def _run_intents(question: str, matched: list[dict], plan: DependencyPlan,
     resolved = {}
     pause = False
     parent_ids = {parent for intent in plan.dependent_order for parent in intent["depends_on"]}
+    evidence_question = "\n".join(filter(None, [context.previous_question, question]))
     for root in plan.roots:
         root_id = root["intent_id"]
         scope = (f"Resolve only intent {root_id!r} using reference {root['reference_path']!r}. "
@@ -1386,7 +1407,8 @@ async def _run_intents(question: str, matched: list[dict], plan: DependencyPlan,
                       "with the linked fields and occurrence times, report the exact total, and allow several "
                       "matching rows to be distinguished. For a top or bottom series, use an instant query.")
         draft = await _resolve_matched_group(root["ask"], [root], panic_mode, action_intent, [], skill_index,
-                                             settings, context, catalog, stage_scope_text=scope, allow_reroute=False)
+                                             settings, context, catalog, stage_scope_text=scope, allow_reroute=False,
+                                             parent_time_check=(evidence_question, {0}) if root_id in parent_ids else None)
         if _index_executed_entries(draft, [root]) is None:
             draft = _dependency_stage_failure("a lookup did not return one result for its routed reference.")
         if _contract_needs_pause(draft):
@@ -1404,7 +1426,8 @@ async def _run_intents(question: str, matched: list[dict], plan: DependencyPlan,
             result = await asyncio.to_thread(executor.execute_contract, drafts[intent_id], settings)
         else:
             result = await _resolve_dependent_entry(question, intent, resolved, panic_mode, action_intent,
-                                                    skill_index, settings, context, catalog, plan.links)
+                                                    skill_index, settings, context, catalog, plan.links,
+                                                    supplies_evidence=intent_id in parent_ids)
         resolved[intent_id] = result
         pause = _contract_needs_pause(result)
 
@@ -1443,9 +1466,12 @@ async def _run_dependency_aware_pipeline(question: str, matched: list[dict], pla
         return await _run_intents(question, matched, plan, panic_mode, action_intent, unresolved_topics,
                                   skill_index, settings, context, catalog)
 
+    parent_ids = {parent for intent in plan.dependent_order for parent in intent["depends_on"]}
+    evidence_question = "\n".join(filter(None, [context.previous_question, question]))
     root_contract = await _resolve_matched_group(
         question, plan.roots, panic_mode, action_intent, [], skill_index, settings, context, catalog,
         stage_scope_text=_root_stage_scope_text(plan.roots),
+        parent_time_check=(evidence_question, {i for i, root in enumerate(plan.roots) if root["intent_id"] in parent_ids}),
     )
 
     if root_contract.get("status") == INTERNAL_VALIDATION_FAILED_STATUS:
@@ -1455,6 +1481,8 @@ async def _run_dependency_aware_pipeline(question: str, matched: list[dict], pla
         return root_contract
 
     if _contract_needs_pause(root_contract):
+        if (root_contract.get("metadata") or {}).get("validation_rule") == "parent_time_provenance":
+            return root_contract
         # A root needs clarification or confirmation before ANYTHING may
         # be executed (docs/archive/HANDOFF.md: `result` carries no data while a
         # clarification/confirmation is pending). Never partially execute
@@ -1493,9 +1521,11 @@ async def _run_dependency_aware_pipeline(question: str, matched: list[dict], pla
     for dep_matched in plan.dependent_order:
         entry = await _resolve_dependent_entry(
             question, dep_matched, resolved_entries_by_id, panic_mode, action_intent,
-            skill_index, settings, context, catalog, plan.links,
+            skill_index, settings, context, catalog, plan.links, supplies_evidence=dep_matched["intent_id"] in parent_ids,
         )
         resolved_entries_by_id[dep_matched["intent_id"]] = entry
+        if (entry.get("metadata") or {}).get("validation_rule") == "parent_time_provenance":
+            return entry
 
     ordered_results = _reassemble_in_original_order(matched, resolved_entries_by_id)
     ordered_results += [_unmapped_entry_for(t) for t in unresolved_topics]
@@ -1524,7 +1554,9 @@ async def _run_generation_attempt(question: str, matched: list[dict], panic_mode
                                    settings: Settings, context: "PipelineContext", action_intent: str,
                                    unresolved_topics: list[dict], *, candidate_metric_scope: set[str] | None,
                                    validator_kwargs: dict,
-                                   stage_scope_text: str | None = None) -> tuple[dict, dict, "validator.ValidationResult"]:
+                                   stage_scope_text: str | None = None,
+                                   parent_time_check: tuple[str, set[int]] | None = None
+                                   ) -> tuple[dict, dict, "validator.ValidationResult"]:
     """Batch 2 (Phase 4): one full Generator -> normalize -> alert-defaults
     -> merge-unresolved-topics -> validate pass, parameterized only by
     which `GeneratorContext` (Level 1 or Level 2) and which
@@ -1548,7 +1580,17 @@ async def _run_generation_attempt(question: str, matched: list[dict], panic_mode
         contract = _apply_alert_rule_defaults(contract, settings)
         merged = _merge_unresolved_topics(contract, unresolved_topics)
         result = validator.validate_contract(merged, candidate_metric_scope=candidate_metric_scope, **validator_kwargs)
-        return contract, merged, result
+        time_failure = None
+        if result.passed and parent_time_check is not None:
+            evidence_question, positions = parent_time_check
+            entries = raw.get("results", []) if contract.get("mode") == "multi" else [raw]
+            for position, entry in enumerate(entries):
+                if position in positions and entry.get("status", entry.get("mode")) in executor.EXECUTABLE_STATUSES:
+                    time_failure = query_provenance.validate_parent_time_bounds(entry, evidence_question)
+                    if time_failure:
+                        result = validator.ValidationResult(False, time_failure)
+                        break
+        return contract, merged, result, time_failure
 
     async def generate(**extra):
         return await _run_generator(question, matched, panic_mode, generator_context, skill_index, settings,
@@ -1556,18 +1598,26 @@ async def _run_generation_attempt(question: str, matched: list[dict], panic_mode
 
     raw = await generate()
     previous = json.dumps(raw, ensure_ascii=False)
-    contract, merged, validated = validate(raw)
+    contract, merged, validated, time_failure = validate(raw)
+    rejected_time = time_failure is not None
     if not validated.passed and not validated.candidate_scope_violation and not context.repair_used:
         context.repair_used = True
         reason = validated.reason
         instruction = _generator_repair_instruction(reason, previous)
         with os_timings.stage("repair_ms"):
-            contract, merged, validated = validate(await generate(repair=instruction))
+            contract, merged, validated, time_failure = validate(await generate(repair=instruction))
+        rejected_time |= time_failure is not None
         if validated.passed:
             merged.setdefault("metadata", {})["repaired"] = True
             for entry in merged.get("results", [merged]):
                 entry.setdefault("guard_notes", {}).setdefault("applied", []).append(
                     f"repaired once after validation error: {reason[:120]}")
+    no_time_to_query = (parent_time_check is not None and not _contract_has_executable_entry(merged)
+                        and merged.get("status") in {"unmapped", "unsupported_metric"}
+                        and not time_utils.has_exact_utc_literal(parent_time_check[0]))
+    if no_time_to_query or (rejected_time and (not validated.passed or not _contract_has_executable_entry(merged))):
+        clarification = _parent_time_clarification()
+        return clarification, clarification, validator.ValidationResult(True)
     return contract, merged, validated
 
 
