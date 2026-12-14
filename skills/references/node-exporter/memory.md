@@ -42,6 +42,33 @@ additional semantic sub-dimension documented here.
 
 ### Confusable Measurements
 
+Choosing the measurement comes before choosing instant or range execution.
+When the request names memory without saying which memory quantity it wants,
+return `ambiguous_metric` with a clarification and at least two relevant
+candidates. For example, “How's the memory looking?” calls for a choice among
+available memory, completely free memory, and total installed RAM. The first
+catalog candidate and an implied current time do not establish a measurement.
+Execute a query once the user specifies the quantity, as in “How much memory
+is available on node-00?”
+
+Use the quoted JSON fields from the response contract. For this example, the
+clarification can be returned as follows.
+
+```json
+{
+  "mode": "single",
+  "status": "ambiguous_metric",
+  "reference_used": "references/node-exporter/memory.md",
+  "candidates": [
+    {"name": "node_memory_MemAvailable_bytes", "purpose": "RAM available without swapping"},
+    {"name": "node_memory_MemFree_bytes", "purpose": "Completely unused RAM"},
+    {"name": "node_memory_MemTotal_bytes", "purpose": "Total installed RAM"}
+  ],
+  "clarification": "Would you like available memory, completely free memory, or total RAM?",
+  "explanation": "The question leaves the memory quantity unspecified."
+}
+```
+
 **Total vs. Available vs. Free Memory** — all three describe physical RAM but
 answer different questions, and none is interchangeable with another:
 

@@ -87,6 +87,14 @@ not a derivation.
 which are explicitly documented as confusable). Must not arbitrarily pick one, and
 must not return all memory metrics at once "to be comprehensive."
 
+**Input:** "How's the memory looking on node-00 right now?"
+**Expected:** `ambiguous_metric` with at least two candidates. The node and
+time resolve parameters while the requested quantity still requires clarification.
+
+**Input:** "How much memory is available on node-00?"
+**Expected:** `ok` with `node_memory_MemAvailable_bytes` and the confirmed
+label filter for the requested node.
+
 ## 7. Unsupported measurements
 
 **Input:** "What's the disk I/O throughput on node-3?"
