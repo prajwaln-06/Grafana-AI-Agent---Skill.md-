@@ -35,8 +35,16 @@ def test_ordinary_prompt_bytes_match_wp4_baseline(
         ctx = pipeline._build_generator_context(matched, skill, settings)
         asyncio.run(pipeline._run_generator(question, matched, False, ctx, skill, settings, pipeline.PipelineContext()))
 
+    generated = generator.call_args.args[0]
+    if backend == "prometheus":
+        # This is the deliberate contract addition since the saved baseline.
+        skip_status = ("In a multi-step response, the backend reports a skipped dependent as `declined`\n"
+                       "with reason `dependency_not_satisfied` when a prerequisite supplies no usable\n"
+                       "result. The Generator does not emit this reason.\n\n")
+        assert generated.count(skip_status) == 1
+        generated = generated.replace(skip_status, "", 1)
     actual = (router.call_args.kwargs["system_instruction"], router.call_args.kwargs["prompt"],
-              generator.call_args.args[1], generator.call_args.args[0])
+              generator.call_args.args[1], generated)
     assert tuple(hashlib.sha256(text.encode("utf-8")).hexdigest() for text in actual) == (
         "6997170ba8f56a9bb60a8c9870b97a01facdc638e0414f148b8af23b9ab8cbf3",
         router_prompt, generator_system, generator_prompt,

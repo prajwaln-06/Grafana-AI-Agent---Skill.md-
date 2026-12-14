@@ -856,7 +856,7 @@ def test_dependent_whose_parent_failed_to_execute_gets_a_deterministic_fallback_
     assert result[pipeline.ALREADY_EXECUTED_MARKER] is True
     root_entry, dependent_entry = result["results"]
     assert root_entry["execution"]["execution_status"] == "timeout"
-    assert dependent_entry["status"] == "unsupported_metric"
+    assert (dependent_entry["status"], dependent_entry["reason"]) == ("declined", "dependency_not_satisfied")
     assert result["synthesis"] is None  # nothing in this response could be described
 
 
@@ -1246,8 +1246,9 @@ def test_unresolved_root_never_leads_to_an_unfiltered_dependent_query(skill_inde
     assert llm.call_count == 2          # router + root only: the dependent Generator was never called
     assert not rng.called               # and no memory query of any kind ran
     root_status = "ok" if root_outcome.status == "success" else "execution_failed"
-    assert [r["status"] for r in result["results"]] == [root_status, "unsupported_metric"]
-    assert "never run across every instance" in result["results"][1]["explanation"]
+    assert [r["status"] for r in result["results"]] == [root_status, "declined"]
+    dependent = result["results"][1]
+    assert dependent["reason"] == "dependency_not_satisfied" and "execution" not in dependent
 
 
 def test_root_needing_clarification_cannot_end_in_an_executed_unfiltered_dependent(skill_index):

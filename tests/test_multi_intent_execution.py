@@ -153,8 +153,11 @@ def test_zero_events_stop_the_job_query_but_allow_independent_telemetry(run):
     assert len(calls) == 3
     assert [query[0] for query in queries] == ["slingshot_portstate", "prometheus"]
     assert result["results"][0]["execution"]["execution_status"] == "empty_result"
-    assert "found no matching" in result["results"][1]["explanation"]
-    assert "execution" not in result["results"][1]
+    dependent = result["results"][1]
+    assert "found no matching" in dependent["explanation"]
+    assert (dependent["status"], dependent["reason"]) == ("declined", "dependency_not_satisfied")
+    assert dependent["execution_status"] == "not_executed" and not dependent["executed"]
+    assert "execution" not in dependent
 
 
 def test_multiple_events_offer_at_most_five_candidates_and_stop_dependents(run):

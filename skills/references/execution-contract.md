@@ -31,7 +31,10 @@ query at all.
 * **`endpoint_error`** — Backend reachable but rejected the query, or returned a
   non-2xx/non-JSON response.
 * **`timeout`** — Request exceeded the configured timeout.
-* **`not_executed`** — Backend not wired up yet.
+* **`not_executed`** — The lookup did not run. In a multi-step response, `declined`
+  with reason `dependency_not_satisfied` identifies a lookup skipped because a
+  prerequisite supplied no usable result. Its `executed` flag is false and it
+  has no execution block.
 
 Any status other than `success` includes an `error` string; `series` is `[]` and
 `series_count` is `0`.

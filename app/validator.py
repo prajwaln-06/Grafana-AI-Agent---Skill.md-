@@ -144,6 +144,7 @@ _EXECUTABLE_STATUSES = {"ok", "panic_mode_best_effort"}
 _ALWAYS_SINGLE_STATUSES = {"unmapped", "declined", "out_of_scope_action", "alert_rule_proposed"}
 _VALID_DECLINED_REASONS = {
     "nonsensical_input", "prompt_injection_attempt", "parameter_requires_clarification",
+    "dependency_not_satisfied",
 }
 _VALID_MEASUREMENT_TYPES = {"raw_metric", "derived_measurement"}
 _VALID_COMPARISON_OPERATORS = {">", "<", ">=", "<=", "==", "!="}

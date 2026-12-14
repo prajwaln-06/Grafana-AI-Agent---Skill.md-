@@ -1105,18 +1105,7 @@ def _summarize_parent_entries_for_prompt(parent_ids: list[str],
 
 
 def _dependency_unresolved_entry(dep_matched: dict, reason: str) -> dict:
-    """A deterministic, pipeline-authored entry -- never Generator output
-    -- for a dependent intent that could not be safely resolved (its own
-    generation failed deterministic validation, or its parent produced no
-    usable data at all). Mirrors the precedent `_unmapped_entry_for`
-    already establishes for unresolved topics: inject a fixed,
-    already-valid-shape entry into the response instead of letting one
-    unresolved part of a compound question fail the whole request. Uses
-    SKILL.md Section 9's existing `unsupported_metric` status -- the
-    closest already-defined shape requiring no `execution` block and
-    telling the frontend plainly this part of the question isn't currently
-    answerable, without inventing a new status outside the closed enum
-    validator.py enforces."""
+    """Report a lookup that the Generator could not resolve safely."""
     intent_id = dep_matched.get("intent_id") or "this part of the question"
     return {
         "status": "unsupported_metric",
@@ -1124,6 +1113,11 @@ def _dependency_unresolved_entry(dep_matched: dict, reason: str) -> dict:
         "requested_measurement": intent_id,
         "explanation": f"This part of the question depends on an earlier result and {reason}",
     }
+
+
+def _skipped_dependency(intent: dict, explanation: str) -> dict:
+    return {"status": "declined", "reason": "dependency_not_satisfied",
+            "reference_used": intent.get("reference_path"), "explanation": explanation}
 
 
 def _reassemble_in_original_order(matched: list[dict], resolved_entries_by_id: dict[str, dict]) -> list[dict]:
@@ -1163,7 +1157,7 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
                         "reference_used": dep_matched.get("reference_path"), "explanation": resolved.problem,
                         "clarification": resolved.problem, "candidates": resolved.candidates}
             if resolved.problem:
-                return _dependency_unresolved_entry(dep_matched, f"could not be queried. {resolved.problem}")
+                return _skipped_dependency(dep_matched, resolved.problem)
             linked_notes.append(resolved.prompt)
             required_bindings.extend(resolved.filters)
         else:
@@ -1177,10 +1171,9 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
             "dependent_query_resolution: dependent intent %r has an unresolved parent (%s); not "
             "generating or executing it.", intent_id, parent_context_text,
         )
-        return _dependency_unresolved_entry(
+        return _skipped_dependency(
             dep_matched,
-            "its earlier result did not resolve to exactly one entity, so this part was not queried "
-            "(it is never run across every instance instead).",
+            "The required earlier lookup did not resolve to one usable entity, so this lookup was skipped.",
         )
 
     if linked_notes:
@@ -1435,7 +1428,9 @@ async def _run_intents(question: str, matched: list[dict], plan: DependencyPlan,
         intent_id = intent["intent_id"]
         if intent_id not in resolved:
             draft = drafts.get(intent_id) or {}
-            resolved[intent_id] = {**draft, **_dependency_unresolved_entry(intent, "is waiting for clarification.")}
+            skipped = _skipped_dependency(intent, "A required lookup is waiting for clarification.") \
+                if intent.get("depends_on") else _dependency_unresolved_entry(intent, "is waiting for clarification.")
+            resolved[intent_id] = {**draft, **skipped}
     entries = [_intent_result(intent, resolved[intent["intent_id"]], skill_index) for intent in matched]
     entries.extend(_unmapped_entry_for(topic) for topic in unresolved_topics)
     return {"mode": "multi", "results": entries, "synthesis": None, ALREADY_EXECUTED_MARKER: True}

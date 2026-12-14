@@ -630,6 +630,10 @@ apply unchanged to an analysis result. For example:
 
 The backend reports `execution_failed` when a generated query cannot run and `datasource_unavailable` when field discovery fails. Both include a reason and explanation.
 
+In a multi-step response, the backend reports a skipped dependent as `declined`
+with reason `dependency_not_satisfied` when a prerequisite supplies no usable
+result. The Generator does not emit this reason.
+
 **`status: "out_of_scope_action"` (always `mode: "single"`)**
 
 ```json
