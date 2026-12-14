@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from scripts import trace_correlation
 
 
@@ -11,6 +13,21 @@ def test_missing_time_grade_requires_a_clarification():
                      "clarification": "Please give the exact UTC time."}
     result, _ = trace_correlation.grade("EX-02", [(clarification, None)], args)
     assert all(check["ok"] for check in result)
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ({"status": "ambiguous_metric", "candidates": [{"name": "host_memory"}, {"name": "gpu_memory"}]}, True),
+    ({"status": "declined", "reason": "parameter_requires_clarification"}, True),
+    ({"status": "ambiguous_metric", "candidates": [{"name": "host_memory"}]}, False),
+    ({"status": "declined", "reason": "dependency_not_satisfied"}, False),
+    ({"status": "declined", "reason": "parameter_requires_clarification", "clarification": ""}, False),
+    ({"status": "declined", "reason": "parameter_requires_clarification", "query": "memory"}, False),
+    ({"status": "declined", "reason": "parameter_requires_clarification", "execution_status": "endpoint_error"}, False),
+])
+def test_memory_grade_accepts_scope_clarification_safely(reply, expected):
+    args = SimpleNamespace(time=None, port=None, node=None)
+    checks, _ = trace_correlation.grade("EX-05", [({"clarification": "Host RAM or GPU memory?", **reply}, None)], args)
+    assert all(check["ok"] for check in checks) is expected
 
 
 def test_trace_does_not_replay_a_query_the_agent_skipped(monkeypatch):

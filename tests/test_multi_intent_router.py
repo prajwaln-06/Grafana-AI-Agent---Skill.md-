@@ -53,6 +53,17 @@ def test_ordinary_prompt_bytes_match_wp4_baseline(
     if backend == "prometheus":
         assert generated.count(incomplete_read) == 1
         generated = generated.replace(incomplete_read, "", 1)
+        scope_choice = (
+            "     When one vague request could refer to different scopes covered by different\n"
+            "     references, ask the user to choose the scope (for example, host RAM or GPU\n"
+            "     memory). Use `ambiguous_metric` with at least two relevant, documented\n"
+            "     candidates when the opened references support those choices. If choosing\n"
+            "     the scope is necessary to identify relevant candidates, use `declined`\n"
+            "     with `parameter_requires_clarification` and ask the scope question. Both\n"
+            "     replies pause query construction and execution.\n"
+        )
+        assert generated.count(scope_choice) == 1
+        generated = generated.replace(scope_choice, "", 1)
         # This is the earlier deliberate contract addition since the saved baseline.
         skip_status = ("In a multi-step response, the backend reports a skipped dependent as `declined`\n"
                        "with reason `dependency_not_satisfied` when a prerequisite supplies no usable\n"

@@ -8,6 +8,12 @@ An `execution` block is attached only to results whose `status` is `ok` or
 receives one. If validation (SKILL.md §6 Step 7) fails, this stage does not run the
 query at all.
 
+For one question that could refer to several source scopes, `ambiguous_metric`
+lists at least two relevant candidates and asks the user to choose. If the scope
+must be clarified first to identify relevant candidates, use `declined` with
+reason `parameter_requires_clarification` and a scope question. Both replies
+carry a clarification and omit the query and execution block.
+
 ## The `execution` block
 
 ```json

@@ -299,6 +299,13 @@ open — do not expect a per-exporter variant):
      `ambiguous_metric` and request clarification. Never resolve ambiguity by
      arbitrarily choosing one candidate, returning all candidates, or assuming
      the user wants a comprehensive overview.
+     When one vague request could refer to different scopes covered by different
+     references, ask the user to choose the scope (for example, host RAM or GPU
+     memory). Use `ambiguous_metric` with at least two relevant, documented
+     candidates when the opened references support those choices. If choosing
+     the scope is necessary to identify relevant candidates, use `declined`
+     with `parameter_requires_clarification` and ask the scope question. Both
+     replies pause query construction and execution.
   g. If no metric or derived measurement in the opened reference(s) represents
      the requested measurement, classify as `unsupported_metric`. Use only
      metric names, measurements, and relationships established in the opened

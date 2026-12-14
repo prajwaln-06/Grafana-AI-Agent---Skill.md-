@@ -382,10 +382,19 @@ def grade(test_id: str, pairs: list, a) -> tuple[list, list]:
         out.append(c("instant query on node_cpu_seconds_total", e.get("query_type") == "instant" and "node_cpu_seconds_total" in str(e.get("query")), e.get("query")))
         out.append(c("executed and agent == direct", ran(e) and agrees(pairs)))
     elif test_id == "EX-05":
-        e = es[0]
-        out.append(c("status ambiguous_metric", e.get("status") == "ambiguous_metric", e.get("status")))
-        out.append(c("no query, nothing executed", not e.get("query") and not ran(e)))
-        out.append(c("at least 2 candidates", len(e.get("candidates") or []) >= 2, len(e.get("candidates") or [])))
+        statuses = [e.get("status") for e in es]
+        asks_for_choice = any(e.get("clarification") and (
+            e.get("status") == "ambiguous_metric" or (
+                e.get("status") == "declined" and e.get("reason") == "parameter_requires_clarification"
+            )
+        ) for e in es)
+        out.append(c("asks which memory measurement or scope the user means", asks_for_choice, statuses))
+        out.append(c("no query, nothing executed", not any(
+            e.get("query") or e.get("executed") or exec_status(e) not in (None, "not_executed") for e in es
+        )))
+        candidates = [e.get("candidates") for e in es if e.get("status") == "ambiguous_metric"]
+        out.append(c("ambiguous_metric lists at least 2 candidates",
+                     all(isinstance(choices, list) and len(choices) >= 2 for choices in candidates)))
     elif test_id == "EX-06":
         e = es[0]
         out.append(c("status unmapped", e.get("status") == "unmapped", e.get("status")))
