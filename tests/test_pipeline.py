@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app import field_discovery, label_discovery, llm_client, pipeline
 
 
@@ -89,8 +91,8 @@ def test_generator_prompt_includes_live_labels_block_and_section_7(skill_index, 
     assert "panic_mode is currently: True" in generator_prompt
 
 
-def test_validation_failure_produces_internal_status_not_a_crash(skill_index, settings):
-    """A structurally-broken Generator output (here: a label key that was
+def test_validation_failure_produces_internal_status_not_a_crash(skill_index, settings, caplog):
+    """An invalid Generator query (here: a label key that was
     never confirmed by live discovery) must be caught deterministically and
     turned into INTERNAL_VALIDATION_FAILED_STATUS, never raise or silently
     pass through to the Executor."""
@@ -113,7 +115,8 @@ def test_validation_failure_produces_internal_status_not_a_crash(skill_index, se
 
     assert result["mode"] == "single"
     assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
-    assert "fabricated_label" in result["explanation"]
+    assert "fabricated_label" in caplog.text
+    assert "fabricated_label" not in result["explanation"]
 
 
 def test_unresolved_topic_appended_alongside_a_resolved_prometheus_result(skill_index, settings):
@@ -329,25 +332,38 @@ def test_generator_ambiguous_metric_status_value_in_mode_is_repaired_end_to_end(
     assert result["clarification"]
 
 
-def test_out_of_scope_action_missing_requested_action_still_fails_loudly(skill_index, settings):
-    """The companion real bug from the same test run: the Router
-    misclassified a plain data request ('Show me memory.') as
-    out_of_scope_action and omitted the required 'requested_action' field.
-    Unlike the missing-'mode' case above, this must NOT be silently
-    repaired -- 'requested_action' is CONTENT (SKILL.md Section 9 requires
-    it to restate the actual mutating action requested), and fabricating
-    one to make the contract pass would hide a genuine misclassification
-    instead of surfacing it. This test locks in that validation_failed
-    remains the correct outcome here, and that the reason is legible."""
-    router_resp = MagicMock(parsed={
-        "gate_stop": {"status": "out_of_scope_action", "explanation": "Not a data request."},
-        "matched_references": [], "panic_mode": False, "unresolved_topics": [],
-    })
-    with patch.object(llm_client, "call_llm_json", return_value=router_resp):
-        result = _run(pipeline.run_pipeline("Show me memory.", skill_index, settings))
+@pytest.mark.parametrize("stage", ["router", "generator"])
+@pytest.mark.parametrize("corrected", [True, False])
+@pytest.mark.parametrize("wrong_status, extra, diagnostic", [
+    ("out_of_scope_action", {"requested_action": None}, "missing required, non-empty field(s): ['requested_action']"),
+    ("out_of_scope_action", {"requested_action": "Investigate an event"}, "A reply asking for missing details"),
+    ("unmapped", {}, "A reply asking for missing details"),
+])
+def test_incomplete_read_repairs_malformed_refusal_or_clarifies(
+        skill_index, settings, stage, corrected, wrong_status, extra, diagnostic):
+    question = "Was port x1000c4r1j24p1 congested when its edge link went down at "
+    clarification = "When did the link go down? Please give the exact UTC time."
+    valid = {"status": "declined", "reason": "parameter_requires_clarification",
+             "explanation": "The event time is missing.", "clarification": clarification}
+    invalid = {**valid, "status": wrong_status, **extra}
+    replies = [invalid, valid if corrected else invalid]
+    if stage == "router":
+        script = [{"gate_stop": reply, "matched_references": []} for reply in replies]
+    else:
+        script = [{"matched_references": [{"reference_path": "references/slingshot/congestion.md",
+                                            "data_source": "prometheus"}]}]
+        script.extend({"mode": "single", **reply} for reply in replies)
+    with patch.object(llm_client, "call_llm_json", side_effect=[MagicMock(parsed=r) for r in script]) as calls, \
+         patch.object(label_discovery, "discover_label_details_for_metrics", return_value={}):
+        result = _run(pipeline.run_pipeline(question, skill_index, settings))
 
-    assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
-    assert "requested_action" in result["explanation"]
+    assert calls.call_count == len(script)
+    assert diagnostic in calls.call_args.kwargs["prompt"]
+    assert (result["status"], result["reason"]) == ("declined", "parameter_requires_clarification")
+    assert "exact UTC" in result["clarification"]
+    assert (result["clarification"] == clarification) is corrected
+    assert diagnostic not in str(result) and "requested_action" not in result
+    assert "query" not in result and "execution" not in result
 
 
 def test_multi_datasource_question_where_both_sides_match_uses_multi_mode(skill_index, settings):
@@ -803,7 +819,8 @@ def test_dependent_query_that_drops_the_resolved_filter_is_never_executed(skill_
     dependent_entry = result["results"][1]
     assert dependent_entry["status"] == "ok"
     assert dependent_entry["execution"]["execution_status"] == "endpoint_error"
-    assert "unfiltered" in dependent_entry["execution"]["error"]
+    assert "unfiltered" in model.call_args.kwargs["prompt"]
+    assert "unfiltered" not in dependent_entry["execution"]["error"]
 
 
 def test_dependent_whose_parent_failed_to_execute_gets_a_deterministic_fallback_entry(skill_index):
@@ -924,7 +941,6 @@ def test_dependency_path_falls_back_to_flat_when_root_needs_clarification(skill_
 # can check what each stage is TOLD, and can feed it misbehaving contracts a
 # live LLM was observed to produce. Uses the real label key (`node_id`).
 
-import pytest  # noqa: E402
 
 _Q = "which node had the highest CPU utilization at 2026-12-13T13:00:34Z, and how much memory is available on that node?"
 _CPU_REF = "references/node-exporter/cpu.md"
@@ -1145,50 +1161,52 @@ def test_root_result_claiming_an_unrouted_reference_is_rejected_before_execution
     assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
 
 
-@pytest.mark.parametrize("malformed, expected_fragment", [
+@pytest.mark.parametrize("malformed, expected_fragment, status", [
     pytest.param({"mode": "multi", "synthesis": None, "results": [
         {"reference_used": _CPU_REF, "query": _ROOT_QUERY}, {"reference_used": _MEM_REF, "query": "x"}]},
-        "'status' field", id="results-missing-status"),
-    pytest.param({**_cpu_contract(), "mode": "bogus"}, "'mode' must be", id="invalid-mode"),
+        "'status' field", "declined", id="results-missing-status"),
+    pytest.param({**_cpu_contract(), "mode": "bogus"}, "'mode' must be", "declined", id="invalid-mode"),
     pytest.param({"mode": "multi", "synthesis": None, "results": [
         {k: v for k, v in _cpu_contract().items() if k != "mode"}]},
-        "2+ result objects", id="multi-with-one-result"),
+        "2+ result objects", "declined", id="multi-with-one-result"),
     pytest.param(_cpu_contract(reference_used="references/node-exporter/not-a-real-file.md"),
-                 "not one of the references", id="unverified-reference_used"),
+                 "not one of the references", "validation_failed", id="unverified-reference_used"),
 ])
-def test_malformed_root_contract_is_rejected_and_nothing_executes(skill_index, malformed, expected_fragment):
-    """Scenario 5 (root stage): the observed malformed shapes are rejected by
-    the unchanged validator; the dependency path surfaces that as
-    validation_failed and never falls back, executes, or calls the dependent."""
+def test_malformed_root_contract_is_rejected_and_nothing_executes(skill_index, malformed, expected_fragment, status):
     llm = _ScriptedLLM(_router_resp(), malformed, malformed)
     result, llm, inst, rng = _run_compound(skill_index, llm)
 
     assert llm.call_count == 3
     assert not inst.called and not rng.called
-    assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
-    assert expected_fragment in result["explanation"]
+    assert result["status"] == status
+    assert expected_fragment in llm.prompts[-1]
+    assert expected_fragment not in str(result)
 
 
-@pytest.mark.parametrize("malformed", [
-    pytest.param({k: v for k, v in _mem_contract().items() if k != "status"}, id="missing-status"),
-    pytest.param({**_mem_contract(), "mode": "bogus"}, id="invalid-mode"),
+@pytest.mark.parametrize("malformed, schema_error", [
+    pytest.param({k: v for k, v in _mem_contract().items() if k != "status"}, "'status' field", id="missing-status"),
+    pytest.param({**_mem_contract(), "mode": "bogus"}, "'mode' must be", id="invalid-mode"),
     pytest.param(_mem_contract(reference_used="references/node-exporter/not-a-real-file.md"),
-                 id="unverified-reference_used"),
-    pytest.param(_mem_contract(reference_used=_OVERVIEW_REF), id="reference-not-the-routed-one"),
+                 None, id="unverified-reference_used"),
+    pytest.param(_mem_contract(reference_used=_OVERVIEW_REF), None, id="reference-not-the-routed-one"),
     pytest.param({"mode": "multi", "synthesis": None, "results": [
         {k: v for k, v in _cpu_contract(reference_used=_OVERVIEW_REF).items() if k != "mode"},
-        {k: v for k, v in _mem_contract().items() if k != "mode"}]}, id="multi-result-upstream-first"),
+        {k: v for k, v in _mem_contract().items() if k != "mode"}]}, None, id="multi-result-upstream-first"),
 ])
-def test_malformed_dependent_contract_becomes_unsupported_and_never_executes(skill_index, malformed):
+def test_malformed_dependent_contract_never_executes(skill_index, malformed, schema_error):
     """Scenario 5 (dependent stage). The multi case is the old silent
     `results[0]`: the first entry there is the UPSTREAM measurement."""
-    llm = _ScriptedLLM(_router_resp(), _cpu_contract(), malformed)
+    llm = _ScriptedLLM(_router_resp(), _cpu_contract(), malformed, malformed)
     result, llm, inst, rng = _run_compound(skill_index, llm)
 
     assert inst.call_count == 1  # the root ran...
     assert not rng.called         # ...the dependent never did
     assert result["mode"] == "multi"
-    assert [r["status"] for r in result["results"]] == ["ok", "unsupported_metric"]
+    assert [r["status"] for r in result["results"]] == ["ok", "declined" if schema_error else "unsupported_metric"]
+    assert llm.call_count == (4 if schema_error else 3)
+    if schema_error:
+        assert schema_error in llm.prompts[-1]
+        assert schema_error not in str(result)
     assert result["results"][1].get("execution") is None
     assert result["synthesis"] and "node_memory_MemAvailable_bytes" not in result["synthesis"]
 
@@ -1211,7 +1229,7 @@ def test_unverified_dependent_filter_cannot_execute(skill_index, bad_query, erro
     assert error in llm.prompts[-1]
     dependent = result["results"][1]
     assert dependent["execution"]["execution_status"] == "endpoint_error"
-    assert error in dependent["execution"]["error"]
+    assert error not in dependent["execution"]["error"]
 
 
 def test_dependent_filter_repair_executes_only_the_verified_query(skill_index):

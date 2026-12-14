@@ -920,7 +920,7 @@ def test_catalog_status_validation_on_valid_metric_still_passes(skill_index, ski
     assert result["status"] == "ok"
 
 
-def test_catalog_status_validation_on_rejects_a_pending_review_metric_end_to_end(skill_index, skills_root):
+def test_catalog_status_validation_on_rejects_a_pending_review_metric_end_to_end(skill_index, skills_root, caplog):
     """Full pipeline wiring test: a metric that the Generator resolved to
     (and that IS present in the Metric Directory, so known_metrics alone
     would have accepted it) must still be rejected end-to-end when its
@@ -943,7 +943,8 @@ def test_catalog_status_validation_on_rejects_a_pending_review_metric_end_to_end
         result = _run(pipeline.run_pipeline("cpu usage on node-1", skill_index, settings))
 
     assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
-    assert "discovered_pending_review" in result["explanation"]
+    assert "discovered_pending_review" in caplog.text
+    assert "discovered_pending_review" not in result["explanation"]
 
 
 def test_catalog_status_validation_catalog_load_failure_does_not_weaken_validation(
@@ -1001,7 +1002,7 @@ def _alert_gen_resp(metric_name="node_cpu_seconds_total", condition_query=None):
     })
 
 
-def test_alert_proposal_for_unknown_metric_is_rejected_end_to_end(skill_index, skills_root):
+def test_alert_proposal_for_unknown_metric_is_rejected_end_to_end(skill_index, skills_root, caplog):
     """Requirement #12 at the pipeline level -- this is the Phase 13 gap
     fix: previously an alert proposal for a fabricated metric name (not in
     any Metric Directory this request opened) would have passed validation
@@ -1016,7 +1017,8 @@ def test_alert_proposal_for_unknown_metric_is_rejected_end_to_end(skill_index, s
         result = _run(pipeline.run_pipeline("alert me if made up metric exceeds 90", skill_index, settings))
 
     assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
-    assert "fabricated" in result["explanation"]
+    assert "looks fabricated" in caplog.text
+    assert "totally_made_up_metric" not in result["explanation"]
 
 
 def test_alert_proposal_for_valid_known_metric_still_succeeds_end_to_end(skill_index, skills_root):
@@ -1032,7 +1034,7 @@ def test_alert_proposal_for_valid_known_metric_still_succeeds_end_to_end(skill_i
     assert result["status"] == "alert_rule_proposed"
 
 
-def test_alert_proposal_for_rejected_catalog_metric_is_rejected_end_to_end(skill_index, skills_root):
+def test_alert_proposal_for_rejected_catalog_metric_is_rejected_end_to_end(skill_index, skills_root, caplog):
     """Requirement #14 at the pipeline level: catalog status also gates the
     alert path when Phase 12's flag is enabled alongside alert creation."""
     rejected_catalog = Catalog(
@@ -1053,7 +1055,8 @@ def test_alert_proposal_for_rejected_catalog_metric_is_rejected_end_to_end(skill
         result = _run(pipeline.run_pipeline("alert me if CPU exceeds 90%", skill_index, settings))
 
     assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
-    assert "rejected" in result["explanation"]
+    assert "catalog status 'rejected'" in caplog.text
+    assert "catalog status" not in result["explanation"]
 
 
 def test_alert_creation_disabled_still_forces_out_of_scope_with_catalog_status_validation_on(
@@ -1331,7 +1334,7 @@ def test_clarification_does_not_spuriously_trigger_level2_or_level3(skill_index,
     assert result["status"] == "ambiguous_metric"
 
 
-def test_level3_preserves_catalog_status_validation(skill_index, skills_root, real_catalog):
+def test_level3_preserves_catalog_status_validation(skill_index, skills_root, real_catalog, caplog):
     """Special-path coverage: Phase 12/13's catalog-status validation
     (independent of Level 1/2/3) must remain active inside Level 3's own
     attempt -- a pending/rejected catalog metric must still be rejected
@@ -1358,7 +1361,8 @@ def test_level3_preserves_catalog_status_validation(skill_index, skills_root, re
 
     assert mock.call_count == 6
     assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
-    assert "discovered_pending_review" in result["explanation"]
+    assert "discovered_pending_review" in caplog.text
+    assert "discovered_pending_review" not in result["explanation"]
 
 
 def test_no_level1_scope_or_fallback_when_catalog_unavailable(skill_index, skills_root):

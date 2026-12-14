@@ -270,7 +270,7 @@ def test_llm_written_index_is_rejected_and_never_queried(skill_index, settings, 
     assert out["status"] == "validation_failed" and not search.called
 
 
-def test_field_missing_from_live_mapping_is_rejected_with_a_clear_reason(skill_index, settings, live_fields):
+def test_field_missing_from_live_mapping_is_rejected_with_internal_diagnostics(skill_index, settings, live_fields, caplog):
     mapping = json.loads((FIX / "mapping_controller_log.json").read_text())
     for idx in mapping.values():
         del idx["mappings"]["properties"]["Resource"]["properties"]["service"]
@@ -278,7 +278,8 @@ def test_field_missing_from_live_mapping_is_rejected_with_a_clear_reason(skill_i
     q = {"size": 3, "query": {"bool": {"filter": [W, {"term": {"Resource.service.name": "hmscd"}}]}}}
     out, search = ask(skill_index, settings, ["controller_log"], {"mode": "single", **entry("controller_log", q)}, resp())
     assert out["status"] == "validation_failed" and not search.called
-    assert "Resource.service.name" in out["explanation"]
+    assert "Resource.service.name" in caplog.text
+    assert "Resource.service.name" not in out["explanation"]
 
 
 def test_discovery_failure_fails_closed(skill_index, settings, live_fields):

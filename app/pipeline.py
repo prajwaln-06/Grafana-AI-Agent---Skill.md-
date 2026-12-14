@@ -343,9 +343,8 @@ ALREADY_EXECUTED_MARKER = "_dependency_resolution_already_executed"
 
 INTERNAL_VALIDATION_FAILED_STATUS = "validation_failed"
 # NOTE: this status is NOT part of SKILL.md Section 9's enum. It's a
-# pipeline-level safety net for the case where the deterministic Validator
-# rejects what the Generator (or the Router's gate_stop, or this pipeline's
-# own unresolved-topic merging) produced -- SKILL.md deliberately doesn't
+# pipeline-level safety net for rejected queries and dependency plans.
+# Malformed response schemas use the public clarification contract. SKILL.md deliberately doesn't
 # define a status for "the skill's own construction procedure produced
 # something that failed a mechanical check," because that's a pipeline-
 # implementation concern, not a semantic classification of the user's
@@ -1224,6 +1223,7 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
     evidence = [entry for entry in parent_entries if entry is not None]
     evidence_question = "\n".join(filter(None, [context.previous_question, question]))
     rejected_time = False
+    rejected_schema = False
     while True:
         normalized = _normalize_then_canonicalise(raw_contract, generator_context.opensearch)
         validated = validator.validate_contract(
@@ -1239,9 +1239,18 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
         )
         if not validated.passed:
             logger.warning("Dependent intent %r failed validation: %s", intent_id, validated.reason)
+            rejected_schema |= validated.schema_violation
+            if validated.schema_violation and not context.repair_used:
+                context.repair_used = True
+                instruction = _contract_repair_instruction(validated.reason, raw_contract, "query response")
+                with os_timings.stage("repair_ms"):
+                    raw_contract = await generate(instruction)
+                continue
             if rejected_time:
                 return _parent_time_clarification()
-            return _dependency_unresolved_entry(dep_matched, f"could not be validated ({validated.reason}).")
+            if rejected_schema:
+                return _response_clarification()
+            return _dependency_unresolved_entry(dep_matched, "could not be validated.")
 
         if normalized.get("mode") == "multi":
             return _dependency_unresolved_entry(
@@ -1273,18 +1282,20 @@ async def _resolve_dependent_entry(question: str, dep_matched: dict, resolved_en
         if context.repair_used:
             if time_failure:
                 return _parent_time_clarification()
+            if rejected_schema:
+                return _response_clarification()
             return {
                 **entry,
                 "execution": {
                     "execution_status": "endpoint_error",
-                    "error": failure,
+                    "error": "The query could not be verified against the information available.",
                     "result_type": None,
                     "endpoint": None,
                     "fetched_at": _now_iso(),
                 },
             }
         context.repair_used = True
-        instruction = _generator_repair_instruction(failure, json.dumps(raw_contract, ensure_ascii=False))
+        instruction = _contract_repair_instruction(failure, raw_contract, "query response")
         with os_timings.stage("repair_ms"):
             raw_contract = await generate(instruction)
 
@@ -1486,7 +1497,9 @@ async def _run_dependency_aware_pipeline(question: str, matched: list[dict], pla
         return root_contract
 
     if _contract_needs_pause(root_contract):
-        if (root_contract.get("metadata") or {}).get("validation_rule") == "parent_time_provenance":
+        if (root_contract.get("metadata") or {}).get("validation_rule") in {
+            "parent_time_provenance", "response_schema",
+        }:
             return root_contract
         # A root needs clarification or confirmation before ANYTHING may
         # be executed (docs/archive/HANDOFF.md: `result` carries no data while a
@@ -1547,11 +1560,12 @@ async def _run_dependency_aware_pipeline(question: str, matched: list[dict], pla
     return combined
 
 
-def _generator_repair_instruction(reason: str, previous: str) -> str:
+def _contract_repair_instruction(reason: str, previous: dict, response_kind: str) -> str:
     return (f"Your previous answer was rejected by the validator with this error:\n{reason}\n"
-            f"Your previous answer was:\n{previous}\n"
-            "Return one corrected, complete JSON answer that follows the response contract. "
-            "Do not change what the user asked.")
+            f"Your previous answer was:\n{json.dumps(previous, ensure_ascii=False)}\n"
+            f"Return one corrected, complete JSON {response_kind} that follows its contract. "
+            "Keep the user's intent. If a required detail is missing, ask for it with a clarification. "
+            "Do not copy this diagnostic into the user-facing response or invent an action or a parameter.")
 
 
 async def _run_generation_attempt(question: str, matched: list[dict], panic_mode: bool,
@@ -1602,13 +1616,13 @@ async def _run_generation_attempt(question: str, matched: list[dict], panic_mode
                                     context, action_intent=action_intent, stage_scope_text=stage_scope_text, **extra)
 
     raw = await generate()
-    previous = json.dumps(raw, ensure_ascii=False)
     contract, merged, validated, time_failure = validate(raw)
     rejected_time = time_failure is not None
+    rejected_schema = validated.schema_violation
     if not validated.passed and not validated.candidate_scope_violation and not context.repair_used:
         context.repair_used = True
         reason = validated.reason
-        instruction = _generator_repair_instruction(reason, previous)
+        instruction = _contract_repair_instruction(reason, raw, "query response")
         with os_timings.stage("repair_ms"):
             contract, merged, validated, time_failure = validate(await generate(repair=instruction))
         rejected_time |= time_failure is not None
@@ -1616,13 +1630,15 @@ async def _run_generation_attempt(question: str, matched: list[dict], panic_mode
             merged.setdefault("metadata", {})["repaired"] = True
             for entry in merged.get("results", [merged]):
                 entry.setdefault("guard_notes", {}).setdefault("applied", []).append(
-                    f"repaired once after validation error: {reason[:120]}")
+                    "response repaired after a validation check")
     no_time_to_query = (parent_time_check is not None and not _contract_has_executable_entry(merged)
                         and merged.get("status") in {"unmapped", "unsupported_metric"}
                         and not time_utils.has_exact_utc_literal(parent_time_check[0]))
     if no_time_to_query or (rejected_time and (not validated.passed or not _contract_has_executable_entry(merged))):
         clarification = _parent_time_clarification()
         return clarification, clarification, validator.ValidationResult(True)
+    if rejected_schema and not validated.passed:
+        validated = replace(validated, schema_violation=True, candidate_scope_violation=False)
     return contract, merged, validated
 
 
@@ -1800,7 +1816,8 @@ def _normalize_contract_shape(contract: dict) -> dict:
 
     mode = contract["mode"]
     if (
-        mode not in ("single", "multi")
+        isinstance(mode, str)
+        and mode not in ("single", "multi")
         and "status" not in contract
         and mode in validator._VALID_STATUSES
     ):
@@ -1848,20 +1865,35 @@ def _package_validated(merged: dict, result) -> dict:
     if not result.passed:
         logger.warning("Deterministic validation failed for question contract: %s | contract=%r",
                         result.reason, merged)
-        return {"mode": "single", "status": INTERNAL_VALIDATION_FAILED_STATUS, "explanation": result.reason}
+        if result.schema_violation:
+            return _response_clarification()
+        return {"mode": "single", "status": INTERNAL_VALIDATION_FAILED_STATUS,
+                "explanation": "The generated query could not be safely validated."}
     for w in result.warnings:
         logger.info("Validator warning (non-fatal): %s", w)
 
     return merged
 
 
+def _response_clarification() -> dict:
+    return {
+        "mode": "single", "status": "declined", "reason": "parameter_requires_clarification",
+        "clarification": "Could you complete the question? If it refers to a specific event, please include its exact UTC time or interval.",
+        "explanation": "I need more information to answer this request.",
+        "metadata": {"validation_rule": "response_schema"},
+    }
+
+
 def _merge_unresolved_topics(contract: dict, unresolved_topics: list[dict]) -> dict:
     if not unresolved_topics:
         return contract
 
-    entries = list(contract["results"]) if contract.get("mode") == "multi" else [
-        {k: v for k, v in contract.items() if k != "mode"}
-    ]
+    if contract.get("mode") == "multi":
+        if not isinstance(contract.get("results"), list):
+            return contract
+        entries = list(contract["results"])
+    else:
+        entries = [{k: v for k, v in contract.items() if k != "mode"}]
     for topic in unresolved_topics:
         entries.append(_unmapped_entry_for(topic))
 
@@ -2122,15 +2154,30 @@ async def _run_router(question: str, skill_index: SkillIndex, settings: Settings
     policy = {}
     if settings.gemini_router_thinking_budget is not None:
         policy["thinking_budget"] = settings.gemini_router_thinking_budget
-    response = await asyncio.to_thread(
-        llm_client.call_llm_json,
-        prompt=prompt,
-        system_instruction=_build_router_instructions(settings),
-        api_key=settings.gemini_api_key,
-        model=settings.gemini_model,
-        **policy,
-    )
-    return response.parsed
+    async def route(repair: str | None = None) -> dict:
+        response = await asyncio.to_thread(
+            llm_client.call_llm_json,
+            prompt=f"{prompt}\n\n{repair}" if repair else prompt,
+            system_instruction=_build_router_instructions(settings),
+            api_key=settings.gemini_api_key,
+            model=settings.gemini_model,
+            **policy,
+        )
+        return response.parsed
+
+    output = await route()
+    problem = _router_gate_error(output)
+    if problem and not context.repair_used:
+        logger.warning("Router gate failed schema validation: %s", problem)
+        context.repair_used = True
+        instruction = _contract_repair_instruction(problem, output, "Router response in Shape A or Shape B")
+        with os_timings.stage("repair_ms"):
+            output = await route(instruction)
+        problem = _router_gate_error(output)
+    if problem:
+        logger.warning("Router gate could not be validated: %s", problem)
+        return {"gate_stop": _response_clarification()}
+    return output
 
 
 # ---- Generator context assembly (deterministic, no LLM) -----------------------
@@ -3074,8 +3121,22 @@ def _maybe_narrow_section4(section4_text: str, skill_index: SkillIndex,
 # ---- helpers --------------------------------------------------------------------
 
 
+def _router_gate_error(output: dict) -> str | None:
+    gate = output.get("gate_stop")
+    if gate is None:
+        return None
+    if not isinstance(gate, dict):
+        return "'gate_stop' must be an object or null."
+    status = gate.get("status")
+    if status is None or status in ("out_of_scope_action", "declined", "unmapped"):
+        return validator.validate_contract(_wrap_gate_stop(gate)).reason or None
+    return "'gate_stop.status' must be 'out_of_scope_action', 'declined', or 'unmapped'."
+
+
 def _wrap_gate_stop(gate_stop: dict) -> dict:
-    result = {"mode": "single", "status": gate_stop["status"]}
+    result = {"mode": "single"}
+    if "status" in gate_stop:
+        result["status"] = gate_stop["status"]
     for key in ("reason", "requested_action", "clarification", "explanation", "candidates"):
         if gate_stop.get(key) is not None:
             result[key] = gate_stop[key]

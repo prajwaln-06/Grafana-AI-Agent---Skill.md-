@@ -57,9 +57,11 @@ query for a question phrased as a single time. For example, an event at
 A threshold comparison retains the samples above 75 and preserves their values
 and series identities. Treat the inferred percent scale as provisional when
 presenting values.
-For a port-specific investigation, ask for the missing scope if the full port,
-its label, or the event time cannot be established. An unfiltered or current
-query cannot answer a port-specific historical question.
+For an event-timed investigation where the occurrence time is left blank or
+cannot be established, return `declined` with reason
+`parameter_requires_clarification` and ask for the exact UTC time or interval.
+Ask for the missing scope if the full port or its label cannot be established.
+An unfiltered or current query cannot answer a port-specific historical question.
 
 ## Linking from other sources
 

@@ -99,7 +99,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from app import time_utils
 from app.catalog.schema import CatalogStatus
@@ -129,6 +129,11 @@ class ValidationResult:
     # metric, a malformed contract, an invented label key, etc.), none of
     # which a broader candidate scope would ever fix.
     candidate_scope_violation: bool = False
+    schema_violation: bool = False
+
+
+def _schema_error(reason: str) -> ValidationResult:
+    return ValidationResult(False, reason, schema_violation=True)
 
 
 # ---- constants mirroring SKILL.md Section 9's closed enums --------------------
@@ -255,7 +260,7 @@ def validate_contract(
     catalog_status_by_metric = catalog_status_by_metric or {}
 
     if not isinstance(contract, dict):
-        return ValidationResult(False, f"Contract is not a JSON object (got {type(contract).__name__}).")
+        return _schema_error(f"Contract is not a JSON object (got {type(contract).__name__}).")
 
     entries_or_error = _extract_entries(contract)
     if isinstance(entries_or_error, ValidationResult):
@@ -274,11 +279,7 @@ def validate_contract(
         )
         if not result.passed:
             prefix = f"results[{i}]: " if contract.get("mode") == "multi" else ""
-            # Batch 2: propagate candidate_scope_violation through the
-            # reason-only reconstruction below -- previously this was the
-            # one field that would have been silently dropped here.
-            return ValidationResult(False, f"{prefix}{result.reason}",
-                                     candidate_scope_violation=result.candidate_scope_violation)
+            return replace(result, reason=f"{prefix}{result.reason}")
         warnings.extend(result.warnings)
 
     if "correlation" in contract:
@@ -297,20 +298,20 @@ def validate_contract(
 
 def _extract_entries(contract: dict) -> list[dict] | ValidationResult:
     if "mode" not in contract:
-        return ValidationResult(False, "Response is missing the required top-level 'mode' field.")
+        return _schema_error("Response is missing the required top-level 'mode' field.")
     mode = contract["mode"]
     if mode not in ("single", "multi"):
-        return ValidationResult(False, f"'mode' must be 'single' or 'multi'; got {mode!r}.")
+        return _schema_error(f"'mode' must be 'single' or 'multi'; got {mode!r}.")
 
     if mode == "single":
         entry = {k: v for k, v in contract.items() if k != "mode"}
         if "status" not in entry:
-            return ValidationResult(False, "mode:'single' response has no 'status' field.")
+            return _schema_error("mode:'single' response has no 'status' field.")
         return [entry]
 
     # mode == "multi"
     if "results" not in contract or not isinstance(contract["results"], list):
-        return ValidationResult(False, "mode:'multi' response is missing a 'results' array.")
+        return _schema_error("mode:'multi' response is missing a 'results' array.")
     if "synthesis" not in contract:
         # Nullable-by-design: the key itself is required, but its VALUE is
         # deliberately allowed to be null (or, when
@@ -321,15 +322,13 @@ def _extract_entries(contract: dict) -> list[dict] | ValidationResult:
         # ever fills it in, and only with plain Python string formatting,
         # never a second LLM call. Nothing here needs to change to support
         # that -- a present-but-null key has always been valid.
-        return ValidationResult(
-            False,
+        return _schema_error(
             "mode:'multi' response is missing the 'synthesis' field (Section 9 "
             "requires the key even when its value is null).",
         )
     entries = contract["results"]
     if len(entries) < 2:
-        return ValidationResult(
-            False,
+        return _schema_error(
             f"mode:'multi' must contain 2+ result objects (Section 6 Step 6); "
             f"found {len(entries)}. A single result must use mode:'single' instead.",
         )
@@ -337,8 +336,8 @@ def _extract_entries(contract: dict) -> list[dict] | ValidationResult:
         if not isinstance(entry, dict) or "status" not in entry:
             found = (f"an object with keys {sorted(entry)[:8]}" if isinstance(entry, dict)
                      else f"a {type(entry).__name__}")
-            return ValidationResult(
-                False, f"One of 'results'' entries is not an object with a 'status' field "
+            return _schema_error(
+                f"One of 'results'' entries is not an object with a 'status' field "
                        f"(results[{i}] is {found}).")
     return entries
 
@@ -353,8 +352,8 @@ def _validate_entry(entry: dict, *, known_metrics: set[str], labels_by_metric: d
                      label_values_by_metric: dict[str, dict[str, list[str]] | None] | None = None,
                      opensearch_context=None) -> ValidationResult:
     status = entry.get("status")
-    if status not in _VALID_STATUSES:
-        return ValidationResult(False, f"Unknown status {status!r}; must be one of {sorted(_VALID_STATUSES)}.")
+    if not isinstance(status, str) or status not in _VALID_STATUSES:
+        return _schema_error(f"Unknown status {status!r}; must be one of {sorted(_VALID_STATUSES)}.")
 
     if status in _EXECUTABLE_STATUSES:
         return _validate_ok_entry(entry, known_metrics=known_metrics, labels_by_metric=labels_by_metric,
@@ -369,12 +368,15 @@ def _validate_entry(entry: dict, *, known_metrics: set[str], labels_by_metric: d
         return _require_fields(entry, ["reference_used", "requested_measurement", "explanation"], status)
     if status in {"execution_failed", "datasource_unavailable"}:
         return _require_fields(entry, ["explanation", "reason"], status)
-    if status == "unmapped":
-        return _require_fields(entry, ["explanation"], status)
+    if status in ("unmapped", "out_of_scope_action"):
+        required = ["requested_action", "explanation"] if status == "out_of_scope_action" else ["explanation"]
+        result = _require_fields(entry, required, status)
+        if result.passed and (entry.get("reason") == "parameter_requires_clarification" or entry.get("clarification")):
+            return _schema_error("A reply asking for missing details must use status 'declined' "
+                                 "with reason 'parameter_requires_clarification'.")
+        return result
     if status == "declined":
         return _validate_declined(entry)
-    if status == "out_of_scope_action":
-        return _require_fields(entry, ["requested_action", "explanation"], status)
     if status == "alert_rule_proposed":
         return _validate_alert_rule_proposed(entry, known_references=known_references,
                                               known_datasources=known_datasources,
@@ -482,7 +484,7 @@ def _check_catalog_status(metrics_to_check: list[str],
 def _require_fields(entry: dict, fields_: list[str], status: str) -> ValidationResult:
     missing = [f for f in fields_ if not entry.get(f)]
     if missing:
-        return ValidationResult(False, f"status {status!r} is missing required, non-empty field(s): {missing}.")
+        return _schema_error(f"status {status!r} is missing required, non-empty field(s): {missing}.")
     return ValidationResult(True)
 
 
@@ -492,11 +494,11 @@ def _validate_ambiguous(entry: dict) -> ValidationResult:
         return base
     candidates = entry.get("candidates")
     if not isinstance(candidates, list) or len(candidates) < 2:
-        return ValidationResult(False, "status 'ambiguous_metric' must list 2+ 'candidates' -- "
+        return _schema_error("status 'ambiguous_metric' must list 2+ 'candidates' -- "
                                         "ambiguity between fewer than two options isn't ambiguity.")
     for c in candidates:
         if not isinstance(c, dict) or not c.get("name") or not c.get("purpose"):
-            return ValidationResult(False, "Every 'ambiguous_metric' candidate needs a non-empty 'name' and 'purpose'.")
+            return _schema_error("Every 'ambiguous_metric' candidate needs a non-empty 'name' and 'purpose'.")
     return ValidationResult(True)
 
 
@@ -505,10 +507,10 @@ def _validate_declined(entry: dict) -> ValidationResult:
     if not base.passed:
         return base
     reason = entry.get("reason")
-    if reason not in _VALID_DECLINED_REASONS:
-        return ValidationResult(False, f"'declined' reason {reason!r} is not one of {sorted(_VALID_DECLINED_REASONS)}.")
+    if not isinstance(reason, str) or reason not in _VALID_DECLINED_REASONS:
+        return _schema_error(f"'declined' reason {reason!r} is not one of {sorted(_VALID_DECLINED_REASONS)}.")
     if reason == "parameter_requires_clarification" and not entry.get("clarification"):
-        return ValidationResult(False, "declined/parameter_requires_clarification must include a non-empty 'clarification'.")
+        return _schema_error("declined/parameter_requires_clarification must include a non-empty 'clarification'.")
     return ValidationResult(True)
 
 
@@ -572,13 +574,13 @@ def _validate_alert_rule_proposed(entry: dict, *, known_references: set[str],
 
     measurement = entry.get("measurement_used")
     if not isinstance(measurement, dict):
-        return ValidationResult(False, "'measurement_used' must be an object.")
+        return _schema_error("'measurement_used' must be an object.")
     m_type = measurement.get("type")
-    if m_type not in _VALID_MEASUREMENT_TYPES:
-        return ValidationResult(False, f"measurement_used.type {m_type!r} must be one of {sorted(_VALID_MEASUREMENT_TYPES)}.")
+    if not isinstance(m_type, str) or m_type not in _VALID_MEASUREMENT_TYPES:
+        return _schema_error(f"measurement_used.type {m_type!r} must be one of {sorted(_VALID_MEASUREMENT_TYPES)}.")
     name = measurement.get("name")
     if not name:
-        return ValidationResult(False, "measurement_used.name is required and must be non-empty.")
+        return _schema_error("measurement_used.name is required and must be non-empty.")
     source_metrics = measurement.get("source_metrics", [])
     if m_type == "derived_measurement" and not source_metrics:
         return ValidationResult(False, "measurement_used.type is 'derived_measurement' but 'source_metrics' is empty; "
@@ -639,14 +641,14 @@ def _validate_alert_rule_proposed(entry: dict, *, known_references: set[str],
 
     alert_rule = entry.get("alert_rule")
     if not isinstance(alert_rule, dict):
-        return ValidationResult(False, "'alert_rule' must be an object.")
+        return _schema_error("'alert_rule' must be an object.")
 
     if not alert_rule.get("title"):
-        return ValidationResult(False, "alert_rule.title is required and must be non-empty.")
+        return _schema_error("alert_rule.title is required and must be non-empty.")
 
     condition_query = alert_rule.get("condition_query")
     if not isinstance(condition_query, str) or not condition_query.strip():
-        return ValidationResult(False, "alert_rule.condition_query is required and must be a non-empty PromQL string.")
+        return _schema_error("alert_rule.condition_query is required and must be a non-empty PromQL string.")
 
     # Section 12.4: the condition must be derived from the SAME verified base
     # expression as the resolved metric -- mirrors _validate_prometheus_entry's
@@ -718,10 +720,10 @@ def _validate_alert_rule_proposed(entry: dict, *, known_references: set[str],
     # already have come from the user by the time this is validated.
     comparison = alert_rule.get("comparison")
     if not isinstance(comparison, dict):
-        return ValidationResult(False, "alert_rule.comparison is required and must be an object with 'operator' and 'threshold'.")
+        return _schema_error("alert_rule.comparison is required and must be an object with 'operator' and 'threshold'.")
     operator = comparison.get("operator")
-    if operator not in _VALID_COMPARISON_OPERATORS:
-        return ValidationResult(False, f"alert_rule.comparison.operator {operator!r} must be one of "
+    if not isinstance(operator, str) or operator not in _VALID_COMPARISON_OPERATORS:
+        return _schema_error(f"alert_rule.comparison.operator {operator!r} must be one of "
                                         f"{sorted(_VALID_COMPARISON_OPERATORS)}.")
     threshold = comparison.get("threshold")
     # Defensive coercion: if the Generator produced a numeric string
@@ -739,12 +741,12 @@ def _validate_alert_rule_proposed(entry: dict, *, known_references: set[str],
         except ValueError:
             pass  # leave the original value; next check will reject it
     if threshold is None or isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
-        return ValidationResult(False, "alert_rule.comparison.threshold is required and must be a number -- "
+        return _schema_error("alert_rule.comparison.threshold is required and must be a number -- "
                                         "Section 12.4 never invents a threshold, so it must come from the user, "
                                         "never be missing.")
 
     if not alert_rule.get("for_duration"):
-        return ValidationResult(False, "alert_rule.for_duration is required -- Section 12.5 never invents a "
+        return _schema_error("alert_rule.for_duration is required -- Section 12.5 never invents a "
                                         "duration; it must come from the user, or the result should have been "
                                         "'declined'/'parameter_requires_clarification' instead.")
 
@@ -752,7 +754,7 @@ def _validate_alert_rule_proposed(entry: dict, *, known_references: set[str],
     # deployment config), never invented by the Generator; datasource_uid is
     # always null at this stage, resolved only at confirmation time.
     if not alert_rule.get("folder"):
-        return ValidationResult(False, "alert_rule.folder is required -- Section 12.5 expects the surrounding "
+        return _schema_error("alert_rule.folder is required -- Section 12.5 expects the surrounding "
                                         "application to have supplied the deployment's default alert folder by "
                                         "this point (see app/config.py's GRAFANA_DEFAULT_FOLDER_UID).")
     if alert_rule.get("datasource_uid") is not None:
@@ -780,7 +782,7 @@ def _validate_ok_entry(entry: dict, *, known_metrics: set[str], labels_by_metric
         return base
 
     if status == "panic_mode_best_effort" and not entry.get("caveat"):
-        return ValidationResult(False, "status 'panic_mode_best_effort' is missing the required 'caveat' field.")
+        return _schema_error("status 'panic_mode_best_effort' is missing the required 'caveat' field.")
 
     if known_references and entry["reference_used"] not in known_references:
         return ValidationResult(
@@ -791,13 +793,13 @@ def _validate_ok_entry(entry: dict, *, known_metrics: set[str], labels_by_metric
 
     measurement = entry.get("measurement_used")
     if not isinstance(measurement, dict):
-        return ValidationResult(False, "'measurement_used' must be an object.")
+        return _schema_error("'measurement_used' must be an object.")
     m_type = measurement.get("type")
-    if m_type not in _VALID_MEASUREMENT_TYPES:
-        return ValidationResult(False, f"measurement_used.type {m_type!r} must be one of {sorted(_VALID_MEASUREMENT_TYPES)}.")
+    if not isinstance(m_type, str) or m_type not in _VALID_MEASUREMENT_TYPES:
+        return _schema_error(f"measurement_used.type {m_type!r} must be one of {sorted(_VALID_MEASUREMENT_TYPES)}.")
     name = measurement.get("name")
     if not name:
-        return ValidationResult(False, "measurement_used.name is required and must be non-empty.")
+        return _schema_error("measurement_used.name is required and must be non-empty.")
     source_metrics = measurement.get("source_metrics", [])
     if m_type == "derived_measurement" and not source_metrics:
         return ValidationResult(False, "measurement_used.type is 'derived_measurement' but 'source_metrics' is empty; "
@@ -847,7 +849,7 @@ def _validate_prometheus_entry(entry: dict, query, name: str, source_metrics: li
                                 label_values_by_metric: dict[str, dict[str, list[str]] | None] | None = None) -> ValidationResult:
     # Section 6 Step 7 sanity pass: shape matches data source.
     if not isinstance(query, str) or not query.strip():
-        return ValidationResult(False, "data_source is 'prometheus' but 'query' is not a non-empty PromQL string.")
+        return _schema_error("data_source is 'prometheus' but 'query' is not a non-empty PromQL string.")
 
     # Principle 1 / Step 3g: the metric(s) actually used must be ones the
     # Metric Directory this request opened actually defines.
@@ -894,8 +896,7 @@ def _validate_prometheus_entry(entry: dict, query, name: str, source_metrics: li
     # value outside the closed enum (§9).
     query_type = entry.get("query_type", "range")
     if query_type not in ("instant", "range"):
-        return ValidationResult(
-            False,
+        return _schema_error(
             f"query_type {query_type!r} is not one of the closed enum values 'instant'/'range' (SKILL.md §8/§9).",
         )
     if query_type == "instant":
@@ -908,10 +909,10 @@ def _validate_prometheus_entry(entry: dict, query, name: str, source_metrics: li
     else:
         time_range = entry.get("time_range")
         if not isinstance(time_range, dict):
-            return ValidationResult(False, "data_source is 'prometheus' with query_type 'range' but 'time_range' is missing or not an object.")
+            return _schema_error("data_source is 'prometheus' with query_type 'range' but 'time_range' is missing or not an object.")
         for endpoint_key in ("from", "to", "step"):
             if not time_range.get(endpoint_key):
-                return ValidationResult(False, f"time_range.{endpoint_key} is required.")
+                return _schema_error(f"time_range.{endpoint_key} is required.")
         # Delegate to time_utils rather than re-implementing the Time
         # Expression Grammar here -- one parser, one place it can drift out
         # of sync with prometheus-fundamentals.md's documented grammar.
@@ -1001,7 +1002,7 @@ def _validate_opensearch_entry(entry: dict, query, opensearch_context=None) -> V
     context (direct/legacy callers) only the structural check runs and a
     warning says so -- it is never silently treated as fully validated."""
     if not isinstance(query, dict) or not query:
-        return ValidationResult(False, "data_source is 'opensearch' but 'query' is not a non-empty DSL object.")
+        return _schema_error("data_source is 'opensearch' but 'query' is not a non-empty DSL object.")
     if opensearch_context is None:
         if not entry.get("pattern_id") and not entry.get("index"):
             return ValidationResult(False, "data_source is 'opensearch' but neither 'pattern_id' nor 'index' is present.")

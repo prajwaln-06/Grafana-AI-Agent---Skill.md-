@@ -295,7 +295,7 @@ def test_questions_the_friends_skill_keeps_unmapped_stay_unmapped(skill_index, s
     assert result["status"] == "unmapped" and "execution" not in executed and cluster.searches == []
 
 
-def test_must_not_on_a_severity_field_is_refused_in_favour_of_the_named_condition(skill_index, settings, monkeypatch):
+def test_must_not_on_a_severity_field_is_refused_in_favour_of_the_named_condition(skill_index, settings, monkeypatch, caplog):
     bad = {"mode": "single", **os_entry("ilo_events", {"size": 50, "query": F(must_not=[
         {"terms": {"Oem.Hpe.Severity.keyword": ["OK", "Informational"]}}])})}
     FakeCluster(handler=generic).install(monkeypatch)
@@ -304,10 +304,11 @@ def test_must_not_on_a_severity_field_is_refused_in_favour_of_the_named_conditio
     with patch.object(llm_client, "call_llm_json", side_effect=[router, MagicMock(parsed=bad), MagicMock(parsed=bad)]):
         result = asyncio.run(pipeline.run_pipeline("severity other than OK", skill_index, settings))
     assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
-    assert "severity_invalid" in json.dumps(result)
+    assert "severity_invalid" in caplog.text
+    assert "severity_invalid" not in result["explanation"]
 
 
-def test_wrong_severity_case_is_rejected_not_corrected(skill_index, settings, monkeypatch):
+def test_wrong_severity_case_is_rejected_not_corrected(skill_index, settings, monkeypatch, caplog):
     bad = {"mode": "single", **os_entry("controller_log", {"size": 5, "query": F({"term": {"Severity.keyword": "ERROR"}})})}
     FakeCluster(handler=generic).install(monkeypatch)
     router = MagicMock(parsed={"gate_stop": None, "panic_mode": False, "unresolved_topics": [],
@@ -315,10 +316,11 @@ def test_wrong_severity_case_is_rejected_not_corrected(skill_index, settings, mo
     with patch.object(llm_client, "call_llm_json", side_effect=[router, MagicMock(parsed=bad), MagicMock(parsed=bad)]):
         result = asyncio.run(pipeline.run_pipeline("controller errors", skill_index, settings))
     assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
-    assert "differs only in case" in json.dumps(result)
+    assert "differs only in case" in caplog.text
+    assert "differs only in case" not in result["explanation"]
 
 
-def test_an_analysis_parameter_over_the_limit_is_rejected_not_clamped(skill_index, settings, monkeypatch):
+def test_an_analysis_parameter_over_the_limit_is_rejected_not_clamped(skill_index, settings, monkeypatch, caplog):
     q = {"size": 1, "query": F({"match_phrase": {"Body": "LinkStatus Down"}})}
     bad = {"mode": "single", **os_entry("controller_log", q, analysis={"type": "context_window", "before": "9h"})}
     FakeCluster(handler=generic).install(monkeypatch)
@@ -326,7 +328,9 @@ def test_an_analysis_parameter_over_the_limit_is_rejected_not_clamped(skill_inde
                                "matched_references": [{"reference_path": CTL, "data_source": "opensearch"}]})
     with patch.object(llm_client, "call_llm_json", side_effect=[router, MagicMock(parsed=bad), MagicMock(parsed=bad)]):
         result = asyncio.run(pipeline.run_pipeline("before and after", skill_index, settings))
-    assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS and "analysis_invalid" in json.dumps(result)
+    assert result["status"] == pipeline.INTERNAL_VALIDATION_FAILED_STATUS
+    assert "analysis_invalid" in caplog.text
+    assert "analysis_invalid" not in result["explanation"]
 
 
 def test_generator_prompt_lists_the_analyses_of_the_selected_family_only(skill_index, settings, monkeypatch):

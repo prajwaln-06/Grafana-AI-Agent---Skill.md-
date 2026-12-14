@@ -35,15 +35,31 @@ def test_ordinary_prompt_bytes_match_wp4_baseline(
         ctx = pipeline._build_generator_context(matched, skill, settings)
         asyncio.run(pipeline._run_generator(question, matched, False, ctx, skill, settings, pipeline.PipelineContext()))
 
+    incomplete_read = (
+        "An incomplete question can still ask for a read. A question about what happened\n"
+        "to a resource describes an occurrence. Use `out_of_scope_action` only when the\n"
+        "user asks you to perform a specific change and you can name that change in\n"
+        "`requested_action`. If the retrieval intent is clear, the Router can route it\n"
+        "to the matching references. When a required detail is missing and has no\n"
+        "documented default, return `declined` with reason\n"
+        "`parameter_requires_clarification` and ask for that detail. Keep this status and\n"
+        "reason together whenever asking for a missing detail. For example, for a\n"
+        "historical measurement tied to a specific occurrence with the time left blank,\n"
+        "ask for the exact UTC time or interval before constructing a query.\n\n"
+    )
+    routed = router.call_args.kwargs["prompt"]
+    assert routed.count(incomplete_read) == 1
     generated = generator.call_args.args[0]
     if backend == "prometheus":
-        # This is the deliberate contract addition since the saved baseline.
+        assert generated.count(incomplete_read) == 1
+        generated = generated.replace(incomplete_read, "", 1)
+        # This is the earlier deliberate contract addition since the saved baseline.
         skip_status = ("In a multi-step response, the backend reports a skipped dependent as `declined`\n"
                        "with reason `dependency_not_satisfied` when a prerequisite supplies no usable\n"
                        "result. The Generator does not emit this reason.\n\n")
         assert generated.count(skip_status) == 1
         generated = generated.replace(skip_status, "", 1)
-    actual = (router.call_args.kwargs["system_instruction"], router.call_args.kwargs["prompt"],
+    actual = (router.call_args.kwargs["system_instruction"], routed.replace(incomplete_read, "", 1),
               generator.call_args.args[1], generated)
     assert tuple(hashlib.sha256(text.encode("utf-8")).hexdigest() for text in actual) == (
         "6997170ba8f56a9bb60a8c9870b97a01facdc638e0414f148b8af23b9ab8cbf3",

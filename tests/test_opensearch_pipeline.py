@@ -124,8 +124,10 @@ def test_second_rejection_is_final(skill_index, settings, fixture_cache):
         MagicMock(parsed={"matched_references": matched}), MagicMock(parsed=first), MagicMock(parsed=second)
     ]) as calls:
         out = _run(pipeline.run_pipeline("controller errors", skill_index, settings))
-    assert calls.call_count == 3 and out["status"] == "validation_failed"
-    assert "2+" in out["explanation"] and "requested_action" not in out["explanation"]
+    assert calls.call_count == 3
+    assert "missing required, non-empty field(s): ['requested_action']" in calls.call_args.kwargs["prompt"]
+    assert (out["status"], out["reason"]) == ("declined", "parameter_requires_clarification")
+    assert out["clarification"] and "2+" not in str(out) and "requested_action" not in str(out)
 
 
 def test_generator_transport_error_is_not_repaired(skill_index, settings, fixture_cache):
