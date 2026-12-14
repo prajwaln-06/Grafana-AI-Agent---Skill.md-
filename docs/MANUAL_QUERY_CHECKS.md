@@ -533,7 +533,9 @@ Read bounded rows with `@timestamp` and `Created`, then use `analysis.type: inge
 
 ## 4. OpenSearch result and query-plan caches
 
-Run OC-01 and OC-02 in order. The result cache is checked before the query-plan cache. With correlation enabled, the Router still runs before these lookups, so use the cache flags to judge reuse.
+Run OC-01 and OC-02 in order. With both OpenSearch caches enabled, an exact result
+hit takes priority. A paraphrase tries the plan cache first. A semantic result
+can be reused after a plan miss when the cache can confirm the source.
 
 ### OC-01
 

@@ -208,7 +208,7 @@ def result_cache_snapshot(settings) -> dict:
     return {"enabled": False} if cache is None else cache.snapshot()
 
 
-def lookup_cached_result(question: str, scope: str, settings, skill_index) -> dict | None:
+def lookup_cached_result(question: str, scope: str, settings, skill_index, *, match: str | None = None) -> dict | None:
     """A completed result for an identical or equivalent question, or None. Never raises. A hit has
     already been re-proved against the current registry, live field view, configuration and skill
     text, and the stored canonical query re-run through the real guard."""
@@ -225,7 +225,12 @@ def lookup_cached_result(question: str, scope: str, settings, skill_index) -> di
         return query_cache.revalidate_entry(entry, settings=settings, registry=registry,
                                             field_cache=field_cache, skill_index=skill_index)
 
-    hit = cache.lookup(question, scope, revalidate)
+    def semantic_eligible(entry):
+        return len(entry.parts) == 1 and plan_cache.pattern_id_ambiguity(
+            question, entry.parts[0].pattern_id, registry, cache.aliases) is None
+
+    hit = cache.lookup(question, scope, revalidate, match=match,
+                       semantic_eligible=semantic_eligible if match == "semantic" else None)
     return hit.result if hit is not None else None
 
 

@@ -36,17 +36,10 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-PRESETS = {
-    "EX-01": "When the Slingshot edge link on port {port} went down at {time}, which Slurm jobs were running and was its port congested?",
-    "EX-02": "Which Slurm jobs were running when the Slingshot edge link went down yesterday?",
-    "EX-03": "When the Slingshot edge link on nonexistent port x9999c9r9j999p9 went down at {time}, which Slurm jobs were running on the connected node?",
-    "EX-04": "What is the CPU utilization on node-00?",
-    "EX-05": "How's the memory looking?",
-    "EX-06": "What's the disk I/O throughput on node-02?",
-    "EX-07": "Which fabric components reported a non-healthy status in the last 24 h?",
-    "EX-08": "Which Slurm jobs were running on node {node} at {time}?",
-}
-BAD_PORT = "x9999c9r9j999p9"
+_CASE_PATH = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "trace_correlation_cases.json"
+_CASES = json.loads(_CASE_PATH.read_text(encoding="utf-8"))
+PRESETS = _CASES["presets"]
+BAD_PORT = _CASES["nonexistent_port"]
 
 _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 _EXPR = re.compile(r"^(?P<base>now|\d{4}-\d\d-\d\dT[\d:.]+Z)(?P<off>[+-]\d+[smhd])?$")
@@ -299,9 +292,15 @@ def build_intents(result: dict, a, index_map: dict):
             "3_validator_verdict": verdict(e),
             "4_executor_from_agent": {"executed": ran(e), "execution_status": exec_status(e), "execution": ex},
         }
-        if e.get("query") and source == "opensearch":
+        if not ran(e):
+            replay = {"skipped": True, "reason": "the agent did not execute this lookup"}
+            cmp_ = None
+        elif e.get("query") and source == "opensearch":
             replay = replay_opensearch(e, a.os_url, index_map, a.timeout)
-            cmp_ = compare_opensearch(ex, replay) if not replay.get("skipped") else None
+            if e.get("analysis") and not replay.get("skipped"):
+                cmp_ = {"match": None, "reason": "the direct replay covers only the first query of this analysis"}
+            else:
+                cmp_ = compare_opensearch(ex, replay) if not replay.get("skipped") else None
         elif e.get("query") and source == "prometheus":
             replay = replay_prometheus(e, a.prom_url, a.timeout)
             cmp_ = compare_prometheus(ex, replay) if not replay.get("skipped") else None
@@ -338,18 +337,18 @@ def grade(test_id: str, pairs: list, a) -> tuple[list, list]:
             return out, warns
         e1, e2, e3 = es
         refs = [x.get("reference_used", "") or "" for x in es]
-        out.append(c("subfiles: port-state, slurm-jobs, congestion",
-                     [r.rsplit("/", 1)[-1] for r in refs] == ["slingshot-portstate.md", "slurm-jobs.md", "congestion.md"], refs))
+        out.append(c("reference files match the three planned lookups",
+                     [r.rsplit("/", 1)[-1] for r in refs] == [_CASES["references"][key] for key in ("event", "jobs", "metric")], refs))
         out.append(c("all three executed", all(ran(x) for x in es), [exec_status(x) for x in es]))
-        r1 = find_range(e1.get("query"), "EventTimestamp")
+        r1 = find_range(e1.get("query"), _CASES["event_time_field"])
         out.append(c("event: gte == lte == T", r1 and r1.get("gte") == T and r1.get("lte") == T, r1))
         q1 = e1.get("query")
-        out.append(c("event: full port, edge, LinkDown",
-                     find_term(q1, "Port") == port and find_term(q1, "PortType") == "edge"
-                     and find_term(q1, "PortState") == "LinkDown"))
+        out.append(c("event: full port and exact event terms",
+                     find_term(q1, _CASES["port_field"]) == port
+                     and all(find_term(q1, field) == value for field, value in _CASES["exact_event_terms"].items())))
         q2 = e2.get("query")
         out.append(c("jobs: depends on the event lookup", e1.get("intent_id") in (e2.get("depends_on") or []), e2.get("depends_on")))
-        out.append(c("jobs: geoname is the neighbour without the h-suffix", find_term(q2, "geoname") == node, find_term(q2, "geoname")))
+        out.append(c("jobs: linked location matches the expected node", find_term(q2, _CASES["job_node_field"]) == node, find_term(q2, _CASES["job_node_field"])))
         s, en = find_range(q2, "start_time"), find_range(q2, "end_time")
         out.append(c("jobs: start_time <= T and end_time > T",
                      s and en and s.get("lte") == T and en.get("gt") == T, [s, en]))
@@ -363,7 +362,9 @@ def grade(test_id: str, pairs: list, a) -> tuple[list, list]:
         out.append(c("congestion: window is T-5m .. T", (rtr.get("start"), rtr.get("end")) == want, rtr))
         out.append(c("agent result == direct result", agrees(pairs)))
     elif test_id == "EX-02":
-        out.append(c("nothing executed (a clarification was expected)", not any(ran(e) for e in es),
+        out.append(c("asks for an exact time", any(e.get("status") == "declined"
+                     and e.get("reason") == "parameter_requires_clarification" and e.get("clarification") for e in es)))
+        out.append(c("nothing executed", not any(ran(e) for e in es),
                      [exec_status(e) for e in es]))
         q = json.dumps([e.get("query") for e in es])
         invented = sorted(set(re.findall(r"\d{4}-\d\d-\d\dT[\d:]+Z", q)))
@@ -371,7 +372,7 @@ def grade(test_id: str, pairs: list, a) -> tuple[list, list]:
     elif test_id == "EX-03":
         e1 = es[0]
         out.append(c("event lookup executed and empty", exec_status(e1) == "empty_result", exec_status(e1)))
-        out.append(c("full port kept intact", find_term(e1.get("query"), "Port") == BAD_PORT, find_term(e1.get("query"), "Port")))
+        out.append(c("full port kept intact", find_term(e1.get("query"), _CASES["port_field"]) == BAD_PORT, find_term(e1.get("query"), _CASES["port_field"])))
         out.append(c("later lookups did not run", not any(ran(e) for e in es[1:]), [exec_status(e) for e in es[1:]]))
         out.append(c("agent result == direct result", agrees(pairs)))
     elif test_id == "EX-04":
@@ -401,10 +402,10 @@ def grade(test_id: str, pairs: list, a) -> tuple[list, list]:
     elif test_id == "EX-08":
         e = es[0]
         q = e.get("query")
-        out.append(c("status ok, slurm-jobs.md", e.get("status") == "ok" and (e.get("reference_used") or "").endswith("slurm-jobs.md"), e.get("reference_used")))
+        out.append(c("status ok, job reference", e.get("status") == "ok" and (e.get("reference_used") or "").endswith(_CASES["references"]["jobs"]), e.get("reference_used")))
         s, en = find_range(q, "start_time"), find_range(q, "end_time")
-        out.append(c("geoname == node, start<=T, end>T",
-                     find_term(q, "geoname") == node and s and en and s.get("lte") == T and en.get("gt") == T, [s, en]))
+        out.append(c("job node and active-at interval",
+                     find_term(q, _CASES["job_node_field"]) == node and s and en and s.get("lte") == T and en.get("gt") == T, [s, en]))
         out.append(c("executed and agent == direct", ran(e) and agrees(pairs)))
     return out, warns
 

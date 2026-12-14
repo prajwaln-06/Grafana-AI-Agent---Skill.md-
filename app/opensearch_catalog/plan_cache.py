@@ -95,6 +95,10 @@ def check_consistency(entry: PlanEntry) -> str | None:
 
 
 def pattern_ambiguity(question: str, entry: "PlanEntry", registry, aliases) -> str | None:
+    return pattern_id_ambiguity(question, entry.pattern_id, registry, aliases)
+
+
+def pattern_id_ambiguity(question: str, pattern_id: str, registry, aliases) -> str | None:
     """None only if the entry's pattern is the only one that could own `question`; else why not.
 
     Level-2 equivalence compares wording only (query_cache.equivalent): it knows nothing of which
@@ -111,16 +115,16 @@ def pattern_ambiguity(question: str, entry: "PlanEntry", registry, aliases) -> s
          identically (a conflicting interpretation), even if it grounds nothing.
     """
     named = query_cache.named_text_read(question)
-    if named and [p.pattern_id for p in registry.enabled_patterns if named[0] in p.routing_aliases] == [entry.pattern_id]:
+    if named and [p.pattern_id for p in registry.enabled_patterns if named[0] in p.routing_aliases] == [pattern_id]:
         return None
-    own_items = query_cache.alias_items_for(aliases, [entry.pattern_id])
+    own_items = query_cache.alias_items_for(aliases, [pattern_id])
     own = dict(own_items)
     stored_sig = query_cache.build_signature(question, own_items)
     # NFKC first, exactly as the matcher does, so a compatibility spelling (fullwidth letters, ...)
     # of an aliased word is seen here as well
     words = query_cache._TOKEN_RE.findall(unicodedata.normalize("NFKC", question).lower())
     stems = {query_cache._stem(t) for t in words}
-    selected = registry.get(entry.pattern_id)
+    selected = registry.get(pattern_id)
     capabilities = {
         name for pattern in registry.enabled_patterns for name, terms in pattern.evidence_capabilities.items()
         if stems.intersection(query_cache._stem(term) for term in terms)
@@ -128,7 +132,7 @@ def pattern_ambiguity(question: str, entry: "PlanEntry", registry, aliases) -> s
     evidence = next(iter(capabilities)) if len(capabilities) == 1 else None
     sourced = bool(selected and selected.evidence_capabilities.get(evidence))
     for p in registry.enabled_patterns:
-        if p.pattern_id == entry.pattern_id:
+        if p.pattern_id == pattern_id:
             continue
         their_items = query_cache.alias_items_for(aliases, [p.pattern_id])
         their = dict(their_items)

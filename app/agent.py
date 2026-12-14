@@ -49,6 +49,12 @@ def _pipeline_timeout_payload(settings) -> dict:
                      "Please try again."}
 
 
+def _cached_result_event(ctx, author: str, result: dict) -> Event:
+    return Event(invocation_id=ctx.invocation_id, author=author,
+                 message=_response_message(ctx, {"result": result, "session_id": None}),
+                 state={"previous_question": None, "previous_result": None, "pending_alert_proposal": None})
+
+
 def _cache_snapshot(entry: dict) -> dict:
     """Copy response envelopes the request can still annotate before yielding."""
     if not isinstance(entry, dict):
@@ -191,20 +197,13 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
         # A miss or cache problem falls through to the pipeline.
         cache_scope = _cache_scope(ctx)
         write_generation = os_runtime.cache_write_generation()
+        coordinate_os_caches = settings.opensearch_result_cache_enabled and settings.opensearch_query_plan_cache_enabled
         if allow_os_cache:
+            result_options = {"match": "exact"} if coordinate_os_caches else {}
             cached = await asyncio.to_thread(
-                os_runtime.lookup_cached_result, question, cache_scope, settings, skill_index)
+                os_runtime.lookup_cached_result, question, cache_scope, settings, skill_index, **result_options)
             if cached is not None:
-                yield Event(
-                    invocation_id=ctx.invocation_id,
-                    author=self.name,
-                    message=_response_message(ctx, {"result": cached, "session_id": None}),
-                    state={
-                        "previous_question": None,
-                        "previous_result": None,
-                        "pending_alert_proposal": None,
-                    }
-                )
+                yield _cached_result_event(ctx, self.name, cached)
                 return
 
         # 3c. OpenSearch QUERY-PLAN cache (app/opensearch_catalog/plan_cache.py). Reached only after a
@@ -245,6 +244,14 @@ class ObservabilityQueryBuilderAgent(BaseAgent):
                         }
                     )
                     return
+
+        # When both are enabled, a semantic result is the fallback after a plan miss.
+        if allow_os_cache and coordinate_os_caches and settings.opensearch_result_cache_semantic_enabled:
+            cached = await asyncio.to_thread(
+                os_runtime.lookup_cached_result, question, cache_scope, settings, skill_index, match="semantic")
+            if cached is not None:
+                yield _cached_result_event(ctx, self.name, cached)
+                return
 
         # 3d. Prometheus QUERY-PLAN cache (app/prometheus_plan_cache.py). Reached only after the
         # OpenSearch caches missed, only for a fresh question and only when PROMETHEUS_QUERY_PLAN_CACHE_

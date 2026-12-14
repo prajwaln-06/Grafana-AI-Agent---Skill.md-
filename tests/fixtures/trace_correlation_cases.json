@@ -1,0 +1,25 @@
+{
+  "presets": {
+    "EX-01": "When the Slingshot edge link on port {port} went down at {time}, which Slurm jobs were running and was its port congested?",
+    "EX-02": "Which Slurm jobs were running when the Slingshot edge link went down yesterday?",
+    "EX-03": "When the Slingshot edge link on nonexistent port x9999c9r9j999p9 went down at {time}, which Slurm jobs were running on the connected node?",
+    "EX-04": "What is the CPU utilization on node-00?",
+    "EX-05": "How's the memory looking?",
+    "EX-06": "What's the disk I/O throughput on node-02?",
+    "EX-07": "Which fabric components reported a non-healthy status in the last 24 h?",
+    "EX-08": "Which Slurm jobs were running on node {node} at {time}?"
+  },
+  "nonexistent_port": "x9999c9r9j999p9",
+  "references": {
+    "event": "slingshot-portstate.md",
+    "jobs": "slurm-jobs.md",
+    "metric": "congestion.md"
+  },
+  "exact_event_terms": {
+    "PortType": "edge",
+    "PortState": "LinkDown"
+  },
+  "event_time_field": "EventTimestamp",
+  "port_field": "Port",
+  "job_node_field": "geoname"
+}

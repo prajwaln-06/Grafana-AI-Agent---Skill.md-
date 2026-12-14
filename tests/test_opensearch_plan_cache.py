@@ -489,6 +489,25 @@ def test_matrix_both_miss_runs_the_normal_pipeline(monkeypatch, cluster, both):
     assert run.pipeline_questions == [Q_BASE] and plan_info(res) is None and result_info(res) is None
 
 
+def test_both_caches_prefer_a_proven_plan_and_route_an_ambiguous_paraphrase(monkeypatch, cluster, both):
+    run = agent(monkeypatch, cluster, both)
+    run.ask(Q_REWORDED)
+    proven, _ = run.ask(Q_BASE)
+    assert plan_info(proven)["match"] == "semantic" and result_info(proven) is None
+    ambiguous = "Which switches are silent?"
+    result, _ = run.ask(ambiguous)
+    assert plan_info(result) is None and result_info(result) is None
+    assert run.pipeline_questions == [Q_REWORDED, ambiguous]
+
+
+def test_both_caches_can_reuse_a_proven_semantic_result_if_the_plan_is_gone(monkeypatch, cluster, both):
+    run = primed(monkeypatch, cluster, both)
+    pcache(both).clear()
+    result, _ = run.ask(Q_REWORDED)
+    assert result_info(result)["match"] == "semantic" and plan_info(result) is None
+    assert run.pipeline_questions == [Q_BASE]
+
+
 def test_matrix_answer_disabled_plan_hit(monkeypatch, cluster, plan_only):
     run = primed(monkeypatch, cluster, plan_only)
     assert runtime.get_result_cache(plan_only) is None

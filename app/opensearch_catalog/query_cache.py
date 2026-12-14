@@ -967,10 +967,11 @@ class ResultCache:
 
     # ---- lookup ----
 
-    def lookup(self, question: str, scope: str, revalidate: Revalidator) -> CacheHit | None:
+    def lookup(self, question: str, scope: str, revalidate: Revalidator, *, match: str | None = None,
+               semantic_eligible: Callable[[CacheEntry], bool] | None = None) -> CacheHit | None:
         """A hit, or None. Never raises."""
         try:
-            hit = self._lookup(question, scope, revalidate)
+            hit = self._lookup(question, scope, revalidate, match=match, semantic_eligible=semantic_eligible)
         except Exception:  # noqa: BLE001
             logger.exception("result cache lookup failed")
             self._stats["errors"] += 1
@@ -981,7 +982,8 @@ class ResultCache:
     def _aliases_for(self, entry: CacheEntry) -> tuple[tuple[str, str], ...]:
         return alias_items_for(self.aliases, [p.pattern_id for p in entry.parts])
 
-    def _lookup(self, question: str, scope: str, revalidate: Revalidator) -> CacheHit | None:
+    def _lookup(self, question: str, scope: str, revalidate: Revalidator, *, match: str | None = None,
+                semantic_eligible: Callable[[CacheEntry], bool] | None = None) -> CacheHit | None:
         if not isinstance(question, str) or not question.strip() or not isinstance(scope, str) or not scope:
             return None
         sig = build_signature(question)
@@ -992,11 +994,12 @@ class ResultCache:
 
         exact = sorted((e for e in candidates if e.canonical_text == sig.canonical_text),
                        key=lambda e: -e.created_at)
-        for e in exact:
-            if self._accept(e, revalidate):
-                return self._hit(e, "exact")
+        if match != "semantic":
+            for e in exact:
+                if self._accept(e, revalidate):
+                    return self._hit(e, "exact")
 
-        if not (self.semantic_enabled and sig.understood) or asks_for_minimum(question):
+        if match == "exact" or not (self.semantic_enabled and sig.understood) or asks_for_minimum(question):
             return None
         tried = {e.entry_id for e in exact}
         matches: list[CacheEntry] = []
@@ -1013,7 +1016,7 @@ class ResultCache:
             if equal:
                 matches.append(e)
         for e in sorted(matches, key=lambda e: -e.created_at):        # newest equivalent entry first
-            if self._accept(e, revalidate):
+            if (semantic_eligible is None or semantic_eligible(e)) and self._accept(e, revalidate):
                 return self._hit(e, "semantic")
         return None
 
