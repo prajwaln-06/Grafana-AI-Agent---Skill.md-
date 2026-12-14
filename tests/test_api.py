@@ -75,7 +75,8 @@ def test_query_ambiguous_metric_returns_session_id_and_skips_execution():
     assert not mock_execute.called  # never executes a query that still needs clarification
 
 
-def test_query_follow_up_with_session_id_threads_prior_context():
+def test_query_follow_up_with_session_id_threads_prior_context(monkeypatch, os_field_cache):
+    monkeypatch.setenv("PROMETHEUS_QUERY_PLAN_CACHE_ENABLED", "true")
     ambiguous_contract = {
         "mode": "single", "status": "ambiguous_metric",
         "candidates": [{"name": "a", "purpose": "x"}, {"name": "b", "purpose": "y"}],
@@ -91,8 +92,8 @@ def test_query_follow_up_with_session_id_threads_prior_context():
 
     call_log = []
 
-    async def fake_run_pipeline(question, skill_index, settings, context=None):
-        call_log.append(context)
+    async def fake_run_pipeline(question, skill_index, settings, context=None, catalog=None):
+        call_log.append((context, catalog))
         if context and context.clarification_answer:
             return resolved_contract
         return ambiguous_contract
@@ -107,8 +108,11 @@ def test_query_follow_up_with_session_id_threads_prior_context():
 
     assert r2.status_code == 200
     assert r2.json()["result"]["status"] == "ok"
-    assert call_log[1].previous_question == "how much memory is free"
-    assert call_log[1].clarification_answer == "available memory"
+    assert call_log[0][1] is not None
+    context, catalog = call_log[1]
+    assert catalog is None
+    assert context.previous_question == "how much memory is free"
+    assert context.clarification_answer == "available memory"
 
 
 def test_query_with_unknown_session_id_returns_410():

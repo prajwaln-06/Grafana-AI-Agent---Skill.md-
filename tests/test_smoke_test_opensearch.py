@@ -97,25 +97,14 @@ def test_save_mapping_writes_only_the_mapping(smoke, os_registry, tmp_path):
 
 
 def test_main_exits_nonzero_and_does_not_traceback_when_the_cluster_is_unreachable(smoke, monkeypatch, capsys):
-    runtime.reset()
-    monkeypatch.setenv("GEMINI_API_KEY", "x")
-    from app import config
-    config.get_settings.cache_clear() if hasattr(config.get_settings, "cache_clear") else None
-    monkeypatch.setenv("OPENSEARCH_URL", "http://127.0.0.1:9")   # discard port: connection refused
-    try:
+    url = "http://unreachable.invalid"
+    monkeypatch.setenv("OPENSEARCH_URL", url)
+    with patch.object(opensearch_client, "get_field_mapping", return_value=None) as mapping:
         code = smoke.main([])
-    finally:
-        runtime.reset()
-        config.get_settings.cache_clear() if hasattr(config.get_settings, "cache_clear") else None
     out = capsys.readouterr().out
-    assert code == 1 and "usable=False" in out and "FAILED" in out
-
-
-# ---------------------------------------------------------------------------------------------------------------------
-def _clear_settings_cache():
-    from app import config
-    if hasattr(config.get_settings, "cache_clear"):
-        config.get_settings.cache_clear()
+    assert code == 1 and "usable=False" in out and "FAILED" in out and "Traceback" not in out
+    assert mapping.call_count > 0
+    assert {call.args[0] for call in mapping.call_args_list} == {url}
 
 
 # --rows: bounded, read-only row retrieval. Nothing here contacts a cluster; opensearch_client.search is patched.
@@ -253,7 +242,6 @@ def test_rows_result_contains_no_values_only_registry_names_and_counts(smoke, os
 def _main_with_cluster(smoke, monkeypatch, os_registry, patterns_hits, argv, mapping_ok=True):
     """Run main() with the cluster mocked: fixture mappings + patched search. Returns (code, stdout-free)."""
     import json as _j
-    from app import config
     fixtures = Path(__file__).parent / "fixtures" / "opensearch"
     by_index = {"slingshot_crayfabrichealth-*": "mapping_fabric_health.json", "controllerlog-*": "mapping_controller_log.json",
                 "log_iml-*": "mapping_ilo_events.json", "slingshot_portstate": "mapping_portstate.json",
@@ -261,7 +249,6 @@ def _main_with_cluster(smoke, monkeypatch, os_registry, patterns_hits, argv, map
     runtime.reset()
     monkeypatch.setenv("GEMINI_API_KEY", "x")
     monkeypatch.setenv("OPENSEARCH_URL", "http://localhost:9600")
-    _clear_settings_cache()
     monkeypatch.setattr(runtime, "make_mapping_fetcher",
                         lambda *a, **k: (lambda ip: _j.loads((fixtures / by_index[ip]).read_text()) if mapping_ok else None))
 
@@ -276,12 +263,11 @@ def _main_with_cluster(smoke, monkeypatch, os_registry, patterns_hits, argv, map
 
 def test_main_rows_end_to_end_prints_names_and_counts_only(smoke, monkeypatch, capsys, os_registry):
     fake = _main_with_cluster(smoke, monkeypatch, os_registry, 2, ["--rows"])
-    from app import config
     try:
         with patch.object(opensearch_client, "search", side_effect=fake):
             code = smoke.main(["--rows", "--rows-size", "2"])
     finally:
-        runtime.reset(); _clear_settings_cache()
+        runtime.reset()
     out = capsys.readouterr().out
     assert code == 0, out
     assert "Bounded row retrieval" in out and "Resource.host.name: present in 2 of 2 rows" in out
@@ -294,20 +280,18 @@ def test_main_rows_end_to_end_prints_names_and_counts_only(smoke, monkeypatch, c
 
 def test_main_rows_failure_exits_nonzero_without_traceback(smoke, monkeypatch, capsys, os_registry):
     fake = _main_with_cluster(smoke, monkeypatch, os_registry, 0, ["--rows"])
-    from app import config
     try:
         with patch.object(opensearch_client, "search",
                           return_value=opensearch_client.ExecutionOutcome(status="empty_result", raw_body=_raw([], 0))):
             code = smoke.main(["--rows"])
     finally:
-        runtime.reset(); _clear_settings_cache()
+        runtime.reset()
     out = capsys.readouterr().out
     assert code == 1 and "FAILED" in out and "Traceback" not in out
 
 
 def test_main_queries_behaviour_is_unchanged_and_runs_no_rows(smoke, monkeypatch, capsys, os_registry):
     fake = _main_with_cluster(smoke, monkeypatch, os_registry, 2, ["--queries"])
-    from app import config
     seen = []
     def spy(*a, **k):
         r = fake(*a, **k); seen.append((a[1], a[2].get("size"))); return r
@@ -315,7 +299,7 @@ def test_main_queries_behaviour_is_unchanged_and_runs_no_rows(smoke, monkeypatch
         with patch.object(opensearch_client, "search", side_effect=spy):
             code = smoke.main(["--queries"])
     finally:
-        runtime.reset(); _clear_settings_cache()
+        runtime.reset()
     out = capsys.readouterr().out
     assert code == 0 and "Bounded count queries" in out and "Bounded row retrieval" not in out
     assert sorted(seen) == sorted((entry.index_pattern, 0) for entry in os_registry.enabled_patterns)

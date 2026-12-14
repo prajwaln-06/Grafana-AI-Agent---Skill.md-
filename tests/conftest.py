@@ -4,11 +4,41 @@ from pathlib import Path
 
 import pytest
 
-os.environ.setdefault("GEMINI_API_KEY", "test-key-not-real")
-
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
+
+
+def _isolate_settings(monkeypatch):
+    from app import config
+
+    names = {name.casefold() for name in config.Settings.model_fields}
+    names.update(("google_genai_use_vertexai", "google_cloud_project", "google_cloud_location"))
+    for name in tuple(os.environ):
+        if name.casefold() in names:
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
+    for cls in (config.Settings, config.GeminiTransportSettings):
+        monkeypatch.setitem(cls.model_config, "env_file", None)
+    monkeypatch.setattr(config, "_settings", None)
+    config.get_gemini_transport_settings.cache_clear()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_collection():
+    # Some tests import run_server during collection, before fixtures run.
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _isolate_settings(monkeypatch)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _isolated_settings(monkeypatch):
+    from app.config import get_gemini_transport_settings
+
+    _isolate_settings(monkeypatch)
+    yield
+    get_gemini_transport_settings.cache_clear()
 
 
 @pytest.fixture(scope="session")
@@ -52,7 +82,7 @@ def settings(skills_root):
 
 
 @pytest.fixture(autouse=True)
-def _reset_process_wide_caches():
+def _reset_process_wide_caches(_isolated_settings):
     """Label discovery, reference-file reads and the OpenSearch registry/field-catalog
     caches are process-wide by design (that is the point of a cache); tests must not
     see each other's entries."""
