@@ -152,7 +152,16 @@ async def _get_dashboard_panels_async(uid: str) -> str:
 
     result_str = await get_dashboard_summary_mcp(uid)
 
-    if not result_str or "Error" in result_str or "Unauthorized" in result_str:
+    summary = None
+    if result_str:
+        try:
+            parsed = json.loads(result_str)
+            if isinstance(parsed, dict) and not parsed.get("error"):
+                summary = parsed
+        except json.JSONDecodeError:
+            pass
+
+    if summary is None:
         from app.grafana_tools.demo_dashboards import DEMO_DASHBOARDS
         if uid in DEMO_DASHBOARDS:
             demo = DEMO_DASHBOARDS[uid]
@@ -162,17 +171,10 @@ async def _get_dashboard_panels_async(uid: str) -> str:
                 "variables": [{"name": "instance"}],
                 "timeRange": {"from": "now-1h", "to": "now"},
             }
-            result_str = json.dumps(summary)
-        else:
+        elif not result_str or "Error" in result_str or "Unauthorized" in result_str:
             return "Error: Dashboard not found or MCP unavailable."
-
-    try:
-        summary = json.loads(result_str)
-    except json.JSONDecodeError:
-        return "Error: Received invalid response from Grafana."
-
-    if not isinstance(summary, dict):
-        return "Error: Received invalid response from Grafana."
+        else:
+            return "Error: Received invalid response from Grafana."
 
     title = summary.get("title", "Unknown")
     panels = summary.get("panels", [])

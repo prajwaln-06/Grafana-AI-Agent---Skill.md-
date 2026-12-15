@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Generator
 
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
@@ -113,14 +113,18 @@ def init_db(auto_seed: bool = True) -> None:
     Base.metadata.create_all(bind=engine)
     logger.info("Database tables verified.")
 
+    # Older first revisions are attributable to the proposer. Never guess the
+    # author of an edited legacy revision.
+    if "revision_author_id" not in {c["name"] for c in inspect(engine).get_columns("proposals")}:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE proposals ADD COLUMN revision_author_id VARCHAR(64)"))
+
     # Lightweight migration: ensure role_grants column exists on user_scopes
     try:
-        from sqlalchemy import text
         with engine.connect() as conn:
             conn.execute(text("SELECT role_grants FROM user_scopes LIMIT 1"))
     except Exception:
         try:
-            from sqlalchemy import text
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE user_scopes ADD COLUMN role_grants JSON DEFAULT '[]'"))
             logger.info("Added role_grants column to user_scopes table.")

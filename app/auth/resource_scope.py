@@ -22,7 +22,7 @@ import asyncio
 import logging
 from typing import Any, Mapping, Sequence
 
-from app.auth.policy import PolicyDecision, authorize_dashboard_read, is_dashboard_in_scope
+from app.auth.policy import PolicyDecision, authorize_dashboard_propose, authorize_dashboard_read, is_dashboard_in_scope
 from app.auth.principal import Principal, get_current_principal, set_current_principal
 
 logger = logging.getLogger(__name__)
@@ -321,6 +321,43 @@ def resolve_destination_folder(
     )
 
 
+async def authorize_proposal_edit(
+    principal: Principal, existing: Mapping[str, Any], replacement: Mapping[str, Any],
+) -> PolicyDecision:
+    """Require write access to both revisions, including any destination folder."""
+    for ir in (existing["ir"], replacement):
+        operation = ir.get("operation")
+        dashboard = ir.get("dashboardUid")
+        folder = ir.get("folderUid")
+        if dashboard:
+            exists, live_folder = await resolve_dashboard_scope(dashboard)
+            if not exists or live_folder is None:
+                return PolicyDecision(allowed=False, reason="Dashboard unavailable or outside scope.")
+            decision = authorize_dashboard_read(principal, dashboard, live_folder)
+            if not decision.allowed:
+                return decision
+            decision = authorize_dashboard_propose(
+                principal, operation="update", dashboard_uid=dashboard,
+                folder_uid=live_folder, require_target=True,
+            )
+            if not decision.allowed:
+                return decision
+            if folder == live_folder and operation != "create":
+                continue
+        elif operation != "create" and not ir.get("removeFolder"):
+            return PolicyDecision(allowed=False, reason="Missing target dashboard.")
+        if folder is not None or operation == "create" or ir.get("removeFolder"):
+            if folder is None:
+                return PolicyDecision(allowed=False, reason="Missing target folder.")
+            # A move needs the same destination permission as a new dashboard.
+            decision = authorize_dashboard_propose(
+                principal, operation="create", folder_uid=folder, require_target=True,
+            )
+            if not decision.allowed:
+                return decision
+    return PolicyDecision(allowed=True, reason="Both proposal targets authorized.")
+
+
 async def authorize_proposal_scope(
     principal: Principal | None,
     proposal: Mapping[str, Any] | None,
@@ -367,6 +404,7 @@ __all__ = [
     "AuthorizationDenied",
     "GENERAL_FOLDER_UID",
     "authorize_dashboard_access",
+    "authorize_proposal_edit",
     "authorize_proposal_scope",
     "current_principal",
     "dashboard_in_scope",

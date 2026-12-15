@@ -388,7 +388,6 @@ def run_adk_agent(
         user_text += f"\nTime range: {time_range}"
 
     runner = get_adk_runner()
-    user_id = f"user-{conversation_id or 'default'}"
     session_id = conversation_id or f"sess_{secrets.token_hex(8)}"
 
     message = genai_types.Content(
@@ -401,7 +400,8 @@ def run_adk_agent(
     # never taken from the request text, the model output or a tool argument.
     caller = principal if principal is not None else get_current_principal()
     if caller is None:
-        logger.warning("Refusing an agent turn without an authenticated identity.")
+        return {"status": "policy_denied", "kind": "text", "text": "Authentication required."}
+    user_id = caller.session_owner
 
     logger.info("ADK Runner start | session=%s | request=%r", session_id, user_text[:120])
 

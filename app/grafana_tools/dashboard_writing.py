@@ -29,6 +29,7 @@ from app.auth.resource_scope import (
     resolve_destination_folder,
 )
 from app.config import get_settings
+from app.storage.proposal_sync import StaleProposalError, persist_deletion, update_mirror
 from app.dashboard.intent import Intent, resolve_intent
 from app.dashboard.results import (
     CATEGORICAL, DOCUMENTS, GEOGRAPHIC, GRAPH, HEATMAP, HISTOGRAM, SCALAR,
@@ -1298,18 +1299,61 @@ class ProposalStore:
     * the impact classification is derived from the operation, never from the
       payload;
     * an approval records who approved it, and a destructive proposal cannot
-      be approved by its own proposer.
+      be approved by its original proposer or current revision author.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._items: dict[str, dict] = {}
+        self._mirrored: set[str] = set()
+
+    def escalate(self, proposal: dict, *, new_folder: bool = False) -> None:
+        """Persist the reviewed snapshot before making it available to admins."""
+        pid = proposal["proposalId"]
+        with self._lock:
+            current = self._items.get(pid)
+            if new_folder:
+                if current is not None:
+                    raise StaleProposalError("Duplicate proposal ID.")
+                current = copy.deepcopy(proposal)
+            elif current != proposal:
+                raise StaleProposalError("Proposal changed before escalation.")
+            if pid not in self._mirrored:
+                persist_deletion(current)
+                self._mirrored.add(pid)
+                self._items[pid] = current
+
+    def unmirrored(self) -> list[dict]:
+        with self._lock:
+            return [copy.deepcopy(item) for pid, item in self._items.items()
+                    if pid not in self._mirrored and item["status"] in ("proposed", "pending_approval")]
+
+    def transition_deletion(self, snapshot: dict, status: str, *, persisted: bool,
+                            actor_id: str, approval=None) -> None:
+        """Claim or finish a queue action without holding the lock over Grafana I/O."""
+        with self._lock:
+            pid = snapshot["proposalId"]
+            item = self._items.get(pid)
+            if item and any(item[k] != snapshot[k] for k in ("version", "digest", "status")):
+                raise StaleProposalError("Proposal changed during review.")
+            if persisted:
+                update_mirror(snapshot, status=status, approval=approval)
+            elif not item or pid in self._mirrored:
+                raise StaleProposalError("Proposal changed during review.")
+            if item:
+                item["status"] = status
+                if status in ("executed", "rejected"):
+                    action = "approved" if status == "executed" else "rejected"
+                    item[action + "By"] = actor_id
+                    item[action + "At"] = datetime.now(timezone.utc).isoformat()
 
     @staticmethod
     def _digest(ir: dict) -> str:
         return hashlib.sha256(json.dumps(ir, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
-    def create(self, ir: dict, proposal_id: str | None = None) -> dict:
+    def create(
+        self, ir: dict, proposal_id: str | None = None, *, expected_version: int | None = None,
+    ) -> dict:
         errors = validate_ir(ir)
         if errors:
             raise ValueError("; ".join(errors))
@@ -1326,10 +1370,16 @@ class ProposalStore:
         with self._lock:
             pid = proposal_id or secrets.token_urlsafe(12)
             previous = self._items.get(pid)
+            if expected_version is not None and (not previous or previous["version"] != expected_version):
+                raise StaleProposalError("Proposal changed during authorization. Reload and retry.")
+            if previous and previous["status"] in ("executing", "executed", "built"):
+                raise StaleProposalError("Cannot modify an executing or applied proposal.")
             version = (previous or {}).get("version", 0) + 1
             # The proposer identity is immutable: a modification keeps the
             # original proposer, it does not re-attribute the proposal to
             # whoever edited it last.
+            if previous and (not principal or not principal.is_active or not principal.user_id):
+                raise PermissionError("An authenticated revision author is required.")
             if previous and previous.get("proposer_id"):
                 proposer_id = previous["proposer_id"]
                 proposer_role = previous.get("proposer_role")
@@ -1345,6 +1395,7 @@ class ProposalStore:
                 "rejectedAt": None,
                 "ir": copy.deepcopy(ir),
                 "proposer_id": proposer_id,
+                "revision_author_id": principal.user_id if principal else None,
                 "proposer_role": proposer_role,
                 "operation": operation,
                 "impact_class": impact_class,
@@ -1355,6 +1406,8 @@ class ProposalStore:
                 },
             }
             item["digest"] = self._digest(item["ir"])
+            if pid in self._mirrored:
+                update_mirror(previous, revision=item)
             self._items[pid] = item
             self._audit_lifecycle(previous, item)
             return copy.deepcopy(item)
@@ -1385,6 +1438,7 @@ class ProposalStore:
                 "version": item.get("version"),
                 "operation": item.get("operation"),
                 "proposerId": item.get("proposer_id"),
+                "revisionAuthorId": item["revision_author_id"],
                 "targetResource": item.get("target_resource"),
             },
         )
@@ -1395,8 +1449,8 @@ class ProposalStore:
                 raise KeyError("Proposal not found.")
             return copy.deepcopy(self._items[pid])
 
-    def modify(self, pid: str, ir: dict) -> dict:
-        return self.create(ir, pid)
+    def modify(self, pid: str, ir: dict, *, expected_version: int | None = None) -> dict:
+        return self.create(ir, pid, expected_version=expected_version)
 
     def approve(
         self,
@@ -1424,15 +1478,19 @@ class ProposalStore:
                 raise ValueError("This proposal version has already been approved.")
             if item.get("requires_second_approver"):
                 proposer_id = item.get("proposer_id")
-                if proposer_id and approver_id and str(proposer_id) == str(approver_id):
+                if approver_id and str(approver_id) in (proposer_id, item.get("revision_author_id")):
                     raise PermissionError(
                         "Policy Denied: Separation of duties requires a second, different approver."
                     )
-                if proposer_id and not approver_id:
+                if (proposer_id or item.get("revision_author_id")) and not approver_id:
                     raise PermissionError(
                         "Policy Denied: an approver identity is required for a proposal "
                         "that requires a second approver."
                     )
+            if item["status"] not in ("proposed", "pending_approval"):
+                raise StaleProposalError("Proposal is no longer pending.")
+            if pid in self._mirrored:
+                update_mirror(item, status="approved")
             item["status"] = "approved"
             item["approvalToken"] = secrets.token_urlsafe(24)
             item["approvedAt"] = datetime.now(timezone.utc).isoformat()
@@ -1455,6 +1513,10 @@ class ProposalStore:
                 raise ValueError("Rejection version is stale or proposal does not exist.")
             if item["status"] == "executed" or item["status"] == "built":
                 raise ValueError("An executed proposal cannot be rejected.")
+            if item["status"] == "executing":
+                raise StaleProposalError("Proposal is executing.")
+            if pid in self._mirrored:
+                update_mirror(item, status="rejected")
             item["status"] = "rejected"
             item["approvalToken"] = None
             item["approvedAt"] = None
@@ -1464,9 +1526,13 @@ class ProposalStore:
             item["rejectedByRole"] = approver_role
             return copy.deepcopy(item)
 
-    def set_status(self, pid: str, status: str) -> dict:
+    def set_status(self, pid: str, status: str, *, version: int) -> dict:
         with self._lock:
             item = self._items[pid]
+            if item["version"] != version or (status == "executing" and item["status"] != "approved"):
+                raise StaleProposalError("The approved revision is no longer current.")
+            if pid in self._mirrored:
+                update_mirror(item, status=status)
             item["status"] = status
             return copy.deepcopy(item)
 
@@ -1638,14 +1704,6 @@ async def execute_approved_mutation(proposal_id: str, version: int, approval_tok
     folder_uid = ir.get("folderUid")
     default_folder_uid = get_settings().grafana_default_folder_uid
 
-    # The approval itself is re-validated: the proposal must still be in the
-    # approved state, its impact classification must still match its content,
-    # and a destructive proposal must have been approved by somebody other
-    # than its proposer.
-    reval = revalidate_proposal_for_execution(principal, item, environment=ir.get("environment"))
-    if not reval.allowed:
-        raise PermissionError(f"RBAC policy denied: {reval.reason}")
-
     if operation == "create":
         # The destination folder must still be authorized for the executor.
         folder_uid = resolve_destination_folder(
@@ -1695,7 +1753,15 @@ async def execute_approved_mutation(proposal_id: str, version: int, approval_tok
         # the request body, so both places are set.
         payload["dashboard"]["folderUid"] = folder_uid
         payload["folderUid"] = folder_uid
-    PROPOSALS.set_status(proposal_id, "executing")
+    # The approval itself is re-validated: the proposal must still be in the
+    # approved state, its impact classification must still match its content,
+    # and a destructive proposal must have been approved by somebody other
+    # than its proposer.
+    reval = revalidate_proposal_for_execution(principal, item, environment=ir.get("environment"))
+    if not reval.allowed:
+        raise PermissionError(f"RBAC policy denied: {reval.reason}")
+
+    PROPOSALS.set_status(proposal_id, "executing", version=version)
     try:
         if item["ir"].get("operation") == "remove" and item["ir"].get("removeDashboard"):
             result = await mcp_call(
@@ -1720,13 +1786,13 @@ async def execute_approved_mutation(proposal_id: str, version: int, approval_tok
         else:
             result = await mcp_call("update_dashboard", payload, raw=True, timeout=30.0)
     except Exception:
-        PROPOSALS.set_status(proposal_id, "failed")
+        PROPOSALS.set_status(proposal_id, "failed", version=version)
         raise
     if not result:
-        PROPOSALS.set_status(proposal_id, "failed")
+        PROPOSALS.set_status(proposal_id, "failed", version=version)
         raise RuntimeError("Grafana MCP mutation failed to save to Grafana.")
     parsed = _json(result)
-    final = PROPOSALS.set_status(proposal_id, "built")
+    final = PROPOSALS.set_status(proposal_id, "built", version=version)
 
     # Verify the dashboard really ended up in the authorized folder.
     written_uid = None
@@ -1739,7 +1805,7 @@ async def execute_approved_mutation(proposal_id: str, version: int, approval_tok
     try:
         await _verify_dashboard_folder(written_uid or dashboard_uid, folder_uid)
     except Exception:
-        PROPOSALS.set_status(proposal_id, "failed")
+        PROPOSALS.set_status(proposal_id, "failed", version=version)
         raise
 
     # The write happened: record what actually changed.

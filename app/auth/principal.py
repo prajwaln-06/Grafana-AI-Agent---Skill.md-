@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Mapping
 
@@ -105,6 +107,12 @@ class Principal:
     def identity_key(self) -> tuple[str, str]:
         """The stable (issuer, subject) identity key."""
         return (self.issuer, self.subject)
+
+    @property
+    def session_owner(self) -> str:
+        """Opaque namespace shared by chat, agent memory and clarification state."""
+        identity = json.dumps([self.issuer, self.subject, self.user_id])
+        return hashlib.sha256(identity.encode()).hexdigest()
 
     @property
     def is_active(self) -> bool:

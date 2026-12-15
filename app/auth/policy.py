@@ -377,7 +377,7 @@ def authorize_dashboard_approve(
         proposer_id = proposal_proposer_id(proposal)
         # Separation of duties (Section 8.4): a proposer cannot approve their
         # own destructive change -- an independent second approver must.
-        if needs_second and proposer_id and proposer_id == principal.user_id:
+        if needs_second and principal.user_id in (proposer_id, proposal.get("revision_author_id")):
             return PolicyDecision(
                 allowed=False,
                 reason="Policy Denied: Separation of duties requires a second, different approver.",
@@ -536,7 +536,7 @@ def revalidate_proposal_for_execution(
                 impact_class=impact,
                 requires_second_approver=True,
             )
-        if proposer_id and str(approver_id) == str(proposer_id):
+        if str(approver_id) in (proposer_id, proposal.get("revision_author_id")):
             return PolicyDecision(
                 allowed=False,
                 reason=(
@@ -545,6 +545,24 @@ def revalidate_proposal_for_execution(
                 impact_class=impact,
                 requires_second_approver=True,
             )
+
+    # The executor's fresh identity says nothing about the independent
+    # approver. Always look up the ID on the server-side approval record.
+    if not approver_id:
+        return PolicyDecision(False, "Policy Denied: no approver was recorded.")
+    if not (principal.development_mode and approver_id == principal.user_id == "usr_dev_anonymous"):
+        from app.storage.database import get_db_session
+        from app.storage.user_store import UserStore
+
+        try:
+            with get_db_session() as db:
+                approver = UserStore.get_user_by_id(db, str(approver_id))
+                active = approver is not None and approver.status == "active"
+        except Exception:
+            logger.exception("Could not verify the recorded approver's status")
+            return PolicyDecision(False, "Policy Denied: approver status could not be verified.")
+        if not active:
+            return PolicyDecision(False, "Policy Denied: the recorded approver is missing or inactive.")
 
     if environment is not None:
         resolved, environment_error = _resolve_environment_for_policy(principal, environment)
@@ -773,18 +791,24 @@ def authorize_promql(
     - maintainer / operator: Extended catalogue and custom PromQL, scoped to environment.
     - admin: Bounded custom PromQL across environments.
     """
+    return authorize_data_query(principal, "prometheus", environment)
+
+
+def authorize_data_query(
+    principal: Principal, source: str, environment: str | None = None,
+) -> PolicyDecision:
+    """Apply the same execution permissions to all supported query backends."""
+    if source not in ("prometheus", "opensearch"):
+        return PolicyDecision(allowed=False, reason="Unsupported data source.")
     if not principal.is_active:
         return PolicyDecision(allowed=False, reason="Account is not active.")
 
     role = (principal.role or "").lower()
-
-    if role == "observer":
+    backend = "Prometheus" if source == "prometheus" else "OpenSearch"
+    if role not in ("maintainer", "operator", "admin"):
         return PolicyDecision(
             allowed=False,
-            reason=(
-                "Policy Denied: Role 'observer' is not permitted to execute Prometheus queries. "
-                "Observers have read-only access to existing dashboards and catalog metadata only."
-            ),
+            reason=f"Policy Denied: Role '{role}' is not permitted to execute {backend} queries.",
         )
 
     resolved, environment_error = _resolve_environment_for_policy(principal, environment)
@@ -797,7 +821,7 @@ def authorize_promql(
             reason=f"Policy Denied: Environment '{resolved}' is outside allowed environments {list(principal.allowed_environments)}.",
         )
 
-    return PolicyDecision(allowed=True, reason="Prometheus query execution authorized.")
+    return PolicyDecision(allowed=True, reason=f"{backend} query execution authorized.")
 
 
 __all__ = [
@@ -812,6 +836,7 @@ __all__ = [
     "authorize_dashboard_execute",
     "authorize_dashboard_propose",
     "authorize_dashboard_read",
+    "authorize_data_query",
     "authorize_promql",
     "authorize_proposal_rejection",
     "classify_impact",

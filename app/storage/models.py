@@ -86,6 +86,7 @@ class ProposalModel(Base):
     proposal_id = Column(String(64), primary_key=True)
     version = Column(Integer, nullable=False, default=1)
     proposer_id = Column(String(64), ForeignKey("users.user_id"), nullable=False)
+    revision_author_id = Column(String(64), nullable=True)
 
     operation = Column(String(64), nullable=False)
     impact_class = Column(String(64), nullable=False)
