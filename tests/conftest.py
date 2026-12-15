@@ -202,3 +202,28 @@ def settings(skills_root):
         # tests/test_pipeline_catalog_integration.py's `_settings`/`real_catalog`).
         catalog_path=skills_root.parent / "tests" / "__no_catalog_for_this_fixture__.json",
     )
+
+
+@pytest.fixture
+def register_approver():
+    """Provide a real account for the independent execution-time lookup."""
+    from app.storage.database import get_db_session, init_db
+    from app.storage.models import UserModel
+
+    init_db(auto_seed=False)
+    created = []
+
+    def register(principal):
+        with get_db_session() as db:
+            if db.get(UserModel, principal.user_id) is None:
+                db.add(UserModel(user_id=principal.user_id, issuer=principal.issuer,
+                                 subject=principal.subject, status="active", role=principal.role))
+                created.append(principal.user_id)
+        return principal.user_id
+
+    yield register
+    with get_db_session() as db:
+        for uid in created:
+            account = db.get(UserModel, uid)
+            if account:
+                db.delete(account)

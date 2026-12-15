@@ -672,7 +672,7 @@ class TestDashboardProposalScope:
         assert payload["folderUid"] == FOLDER_A
         assert payload["dashboard"]["folderUid"] == FOLDER_A
 
-    def test_executed_dashboard_lands_in_the_authorized_folder(self, grafana, monkeypatch):
+    def test_executed_dashboard_lands_in_the_authorized_folder(self, grafana, monkeypatch, register_approver):
         """The end-to-end result: the dashboard really is in that folder."""
         import asyncio
 
@@ -685,7 +685,7 @@ class TestDashboardProposalScope:
             proposal = run(build_proposal(
                 f"Create a dashboard called Placement End To End in folder {FOLDER_A} showing node_load1"
             ))
-            PROPOSALS.approve(proposal["proposalId"], proposal["version"])
+            PROPOSALS.approve(proposal["proposalId"], proposal["version"], approver_id=register_approver(MAINTAINER))
             token = PROPOSALS.get(proposal["proposalId"])["approvalToken"]
             asyncio.run(execute_approved_mutation(
                 proposal["proposalId"], proposal["version"], token,
@@ -823,7 +823,7 @@ class TestDashboardExecutionScope:
                 asyncio.run(execute_approved_mutation(pid, proposal["version"], approved["approvalToken"]))
         assert grafana.writes == []
 
-    def test_authorized_execution_writes_once_to_the_authorized_folder(self, grafana, monkeypatch):
+    def test_authorized_execution_writes_once_to_the_authorized_folder(self, grafana, monkeypatch, register_approver):
         import asyncio
 
         from app.grafana_tools.dashboard_writing import PROPOSALS, execute_approved_mutation
@@ -835,7 +835,7 @@ class TestDashboardExecutionScope:
         )
         pid = proposal["proposalId"]
         with acting_as(MAINTAINER):
-            approved = PROPOSALS.approve(pid, proposal["version"])
+            approved = PROPOSALS.approve(pid, proposal["version"], approver_id=register_approver(MAINTAINER))
             result = asyncio.run(
                 execute_approved_mutation(pid, proposal["version"], approved["approvalToken"])
             )
@@ -1281,7 +1281,7 @@ class TestAlertEnvironmentAuthorization:
                 ))
         assert grafana.writes == []
 
-    def test_alert_execution_in_an_assigned_environment_is_allowed(self, grafana, environments, monkeypatch):
+    def test_alert_execution_in_an_assigned_environment_is_allowed(self, grafana, environments, monkeypatch, register_approver):
         import asyncio
 
         from app.grafana_tools.alerting import ALERT_PROPOSALS, execute_approved_alert
@@ -1303,7 +1303,7 @@ class TestAlertEnvironmentAuthorization:
                 "environment": ENV_ALLOWED,
                 "uid": "",
             })
-            approved = ALERT_PROPOSALS.approve(proposal["proposalId"], proposal["version"])
+            approved = ALERT_PROPOSALS.approve(proposal["proposalId"], proposal["version"], approver_id=register_approver(OPERATOR))
             asyncio.run(execute_approved_alert(
                 proposal["proposalId"], proposal["version"], approved["approvalToken"],
             ))

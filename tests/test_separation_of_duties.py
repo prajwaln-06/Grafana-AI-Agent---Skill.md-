@@ -498,7 +498,7 @@ class TestExecutionRevalidation:
         # not merely complain that the approval record is missing.
         assert "separation of duties" in decision.reason.lower()
 
-    def test_a_destructive_proposal_approved_by_somebody_else_may_be_executed(self, grafana):
+    def test_a_destructive_proposal_approved_by_somebody_else_may_be_executed(self, grafana, register_approver):
         """The recorded approver satisfies the second-approver requirement."""
         from app.auth.policy import revalidate_proposal_for_execution
         from app.grafana_tools.dashboard_writing import PROPOSALS
@@ -511,6 +511,7 @@ class TestExecutionRevalidation:
                 approver_id=OTHER_MAINTAINER.user_id, approver_role="maintainer",
             )
 
+        register_approver(OTHER_MAINTAINER)
         decision = revalidate_proposal_for_execution(OTHER_MAINTAINER, approved)
         assert decision.allowed is True
         assert decision.requires_second_approver is True
@@ -721,3 +722,128 @@ def _app():
     from app.api.main import app
 
     return app
+
+
+def test_destructive_revision_requires_independent_approval(grafana):
+    from app.auth.policy import authorize_dashboard_approve, revalidate_proposal_for_execution
+    from app.proposals.store import PROPOSALS
+
+    with acting_as(PROPOSER):
+        original = PROPOSALS.create(routine_ir())
+    pid = original["proposalId"]
+    with acting_as(OTHER_MAINTAINER):
+        edited = PROPOSALS.modify(pid, destructive_ir())
+    assert edited["revision_author_id"] == OTHER_MAINTAINER.user_id
+    for author in (PROPOSER, OTHER_MAINTAINER):
+        assert not authorize_dashboard_approve(author, edited).allowed
+        with pytest.raises(PermissionError):
+            PROPOSALS.approve(pid, edited["version"], approver_id=author.user_id)
+        invalid = dict(edited, status="approved", approvedBy=author.user_id)
+        assert not revalidate_proposal_for_execution(ADMIN_PRINCIPAL, invalid).allowed
+    assert authorize_dashboard_approve(ADMIN_PRINCIPAL, edited).allowed
+    assert PROPOSALS.approve(pid, edited["version"], approver_id=ADMIN_PRINCIPAL.user_id)["status"] == "approved"
+
+
+@pytest.mark.parametrize("source,destination", [(FOLDER_B, FOLDER_A), (FOLDER_A, FOLDER_B)])
+def test_edits_require_both_targets(grafana, source, destination):
+    import app.mcp.server as server
+    from app.proposals.store import PROPOSALS
+
+    with acting_as(ADMIN_PRINCIPAL):
+        original = PROPOSALS.create(dict(routine_ir(), folderUid=source))
+    pid = original["proposalId"]
+    replacement = dict(routine_ir(), folderUid=destination)
+    with api_as(PROPOSER), TestClient(_app()) as client:
+        assert client.put(f"/api/proposals/{pid}", json={"ir": replacement}).status_code == 403
+    with acting_as(PROPOSER), pytest.raises(PermissionError):
+        run(server.modify_dashboard_proposal(pid, json.dumps(replacement)))
+    assert PROPOSALS.get(pid) == original
+
+
+def test_stale_edit_cannot_overwrite_new_target(grafana):
+    from app.grafana_tools.dashboard_writing import PROPOSALS, StaleProposalError
+
+    with acting_as(ADMIN_PRINCIPAL):
+        original = PROPOSALS.create(routine_ir())
+        pid = original["proposalId"]
+        latest = PROPOSALS.modify(pid, dict(routine_ir(), folderUid=FOLDER_B))
+    with acting_as(PROPOSER), pytest.raises(StaleProposalError):
+        PROPOSALS.modify(pid, routine_ir(), expected_version=original["version"])
+    assert PROPOSALS.get(pid) == latest
+
+
+def test_observer_read_questions_and_mutations(grafana, monkeypatch):
+    from app.api import routes_chat, routes_proposals
+
+    def answer(**kwargs):
+        return {"kind": "text", "text": kwargs["request"]}
+
+    monkeypatch.setattr(routes_proposals, "run_adk_agent", answer)
+    monkeypatch.setattr(routes_chat, "run_adk_agent", answer)
+    with api_as(OBSERVER_PRINCIPAL), TestClient(_app()) as client:
+        cid = client.post("/api/conversations").json()["id"]
+        for path, key in [("/api/chat", "message"), ("/api/adk/chat", "message"), (f"/api/conversations/{cid}/messages", "request")]:
+            for question in (
+                "Show recently created dashboards",
+                "When was this dashboard last updated?",
+                "Show deleted dashboard history",
+                "Show the server IP address",
+            ):
+                response = client.post(path, json={key: question})
+                assert response.status_code == 200
+                assert response.json().get("status") != "policy_denied"
+            for command in ("Create a dashboard", "Delete this dashboard", "Add a panel"):
+                response = client.post(path, json={key: command})
+                if path == "/api/chat":
+                    assert response.json()["status"] == "policy_denied"
+                else:
+                    assert response.status_code == 403
+
+
+def test_catalog_sources_require_role_and_environment(grafana, monkeypatch):
+    from app.api import routes_query
+    from app.auth.policy import authorize_data_query
+
+    async def unexpected_catalog(*args):
+        pytest.fail("Denied request reached catalog lookup")
+
+    monkeypatch.setattr(routes_query, "get_catalog", unexpected_catalog)
+    for source in ("prometheus", "opensearch"):
+        assert authorize_data_query(PROPOSER, source, ENV_ALLOWED).allowed
+        for actor, env in [(OBSERVER_PRINCIPAL, ENV_ALLOWED), (PROPOSER, "outside")]:
+            with api_as(actor), TestClient(_app()) as client:
+                response = client.post("/api/query", json={"sourceId": source, "environment": env})
+                assert response.status_code == 403
+    assert not authorize_data_query(ADMIN_PRINCIPAL, "unknown", ENV_ALLOWED).allowed
+
+
+@pytest.mark.parametrize("change", ["deactivated", "pending", "deleted", "unavailable"])
+def test_approver_is_refreshed_separately_from_executor(change, grafana, register_approver, monkeypatch):
+    from app.auth.policy import revalidate_proposal_for_execution
+    from app.grafana_tools.dashboard_writing import PROPOSALS, execute_approved_mutation
+    from app.storage.database import get_db_session
+    from app.storage.models import UserModel
+    from app.storage.user_store import UserStore
+
+    uid = register_approver(OTHER_MAINTAINER)
+    with acting_as(PROPOSER):
+        item = PROPOSALS.create(destructive_ir())
+    approved = PROPOSALS.approve(item["proposalId"], 1, approver_id=uid)
+    assert revalidate_proposal_for_execution(ADMIN_PRINCIPAL, approved).allowed
+
+    if change == "unavailable":
+        def offline(*args):
+            raise RuntimeError("Store unavailable")
+        monkeypatch.setattr(UserStore, "get_user_by_id", offline)
+    else:
+        with get_db_session() as db:
+            account = db.get(UserModel, uid)
+            if change == "deleted":
+                db.delete(account)
+            else:
+                account.status = change
+
+    monkeypatch.setenv("GRAFANA_MCP_ENABLE_WRITE", "true")
+    with acting_as(ADMIN_PRINCIPAL), pytest.raises(PermissionError, match="approver"):
+        run(execute_approved_mutation(item["proposalId"], 1, approved["approvalToken"]))
+    assert grafana.writes == []

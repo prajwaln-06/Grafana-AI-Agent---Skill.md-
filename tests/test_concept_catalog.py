@@ -186,7 +186,7 @@ def test_numeric_selection_from_clarification(api_principal):
 
     client = TestClient(app)
     session_id = "test_num_selection_session"
-    session = SESSION_STORE.get_or_create(session_id)
+    session = SESSION_STORE.get_or_create(session_id, api_principal)
     session.pending_action = "awaiting_metric_for_dashboard"
     session.pending_payload = {
         "dashboard_request": "add gpu metric to observability overview",
@@ -276,7 +276,7 @@ def test_awaiting_dashboard_uid_resolution(api_principal):
 
     client = TestClient(app)
     session_id = "test_uid_disambiguation_session"
-    session = SESSION_STORE.get_or_create(session_id)
+    session = SESSION_STORE.get_or_create(session_id, api_principal)
     session.pending_action = "awaiting_dashboard_uid"
     session.pending_payload = {
         "dashboard_request": "Delete dashboard Observability Overview",
@@ -313,7 +313,7 @@ def test_pending_clarification_abandoned_on_new_command(api_principal):
 
     client = TestClient(app)
     session_id = "test_abandon_clarification_session"
-    session = SESSION_STORE.get_or_create(session_id)
+    session = SESSION_STORE.get_or_create(session_id, api_principal)
     session.pending_action = "awaiting_metric_for_dashboard"
     session.pending_payload = {
         "dashboard_request": "Add GPU metric to Observability Overview",
@@ -341,7 +341,7 @@ def test_awaiting_metric_for_alert_resolution(api_principal):
 
     client = TestClient(app)
     session_id = "test_alert_clarification_session"
-    session = SESSION_STORE.get_or_create(session_id)
+    session = SESSION_STORE.get_or_create(session_id, api_principal)
     session.pending_action = "awaiting_metric_for_alert"
     session.pending_payload = {
         "original_request": "Create a GPU alert",
@@ -378,7 +378,7 @@ def test_awaiting_metric_for_query_resolution(api_principal):
 
     client = TestClient(app)
     session_id = "test_query_clarification_session"
-    session = SESSION_STORE.get_or_create(session_id)
+    session = SESSION_STORE.get_or_create(session_id, api_principal)
     session.pending_action = "awaiting_metric_for_query"
     session.pending_payload = {
         "original_request": "Show me CPU usage",

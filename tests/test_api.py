@@ -53,7 +53,7 @@ def test_capabilities_exposes_routing_table():
     }
 
 
-def test_alert_confirmation_cannot_create_when_feature_is_disabled():
+def test_alert_confirmation_cannot_create_when_feature_is_disabled(api_principal):
     """An old pending proposal must not bypass a later feature-flag change."""
     from run_server import ConfirmAlertRequest, adk_web_server, confirm_alert
 
@@ -70,7 +70,7 @@ def test_alert_confirmation_cannot_create_when_feature_is_disabled():
          ) as get_session, \
          patch("app.grafana_client.create_alert_rule") as create_alert:
         with pytest.raises(HTTPException) as exc_info:
-            asyncio.run(confirm_alert(ConfirmAlertRequest(session_id="pending-session", confirm=True)))
+            asyncio.run(confirm_alert(ConfirmAlertRequest(session_id="pending-session", confirm=True), api_principal))
 
     assert exc_info.value.status_code == 403
     assert get_session.await_count == 1
@@ -105,7 +105,7 @@ def test_text_alert_confirmation_cannot_create_when_feature_is_disabled():
     create_alert.assert_not_called()
 
 
-def test_query_happy_path_returns_executed_result():
+def test_query_happy_path_returns_executed_result(api_principal):
     fake_contract = {
         "mode": "single", "status": "ok", "reference_used": "references/node-exporter/cpu.md",
         "measurement_used": {"type": "raw_metric", "name": "node_load1", "source_metrics": []},
@@ -127,7 +127,7 @@ def test_query_happy_path_returns_executed_result():
     assert body["session_id"] is None
 
 
-def test_query_ambiguous_metric_returns_session_id_and_skips_execution():
+def test_query_ambiguous_metric_returns_session_id_and_skips_execution(api_principal):
     fake_contract = {
         "mode": "single", "status": "ambiguous_metric",
         "candidates": [{"name": "node_memory_MemAvailable_bytes", "purpose": "..."},
@@ -148,7 +148,7 @@ def test_query_ambiguous_metric_returns_session_id_and_skips_execution():
     assert not mock_execute.called  # never executes a query that still needs clarification
 
 
-def test_query_follow_up_with_session_id_threads_prior_context():
+def test_query_follow_up_with_session_id_threads_prior_context(api_principal):
     ambiguous_contract = {
         "mode": "single", "status": "ambiguous_metric",
         "candidates": [{"name": "a", "purpose": "x"}, {"name": "b", "purpose": "y"}],
@@ -184,13 +184,13 @@ def test_query_follow_up_with_session_id_threads_prior_context():
     assert call_log[1].clarification_answer == "available memory"
 
 
-def test_query_with_unknown_session_id_returns_410():
+def test_query_with_unknown_session_id_returns_410(api_principal):
     with _client() as client:
         r = client.post("/api/v1/query", json={"question": "yes", "session_id": "does-not-exist"})
     assert r.status_code == 410
 
 
-def test_multi_mode_with_one_ambiguous_entry_defers_all_execution():
+def test_multi_mode_with_one_ambiguous_entry_defers_all_execution(api_principal):
     mixed_contract = {
         "mode": "multi",
         "results": [
@@ -290,7 +290,7 @@ def test_reload_skill_keeps_previous_skill_on_bad_edit(tmp_path, monkeypatch, ap
         assert r2.json()["routing_rows"][0]["reference_path"] == "references/cpu.md"
 
 
-def test_pipeline_exception_returns_502_not_a_crash():
+def test_pipeline_exception_returns_502_not_a_crash(api_principal):
     async def fake_run_pipeline(*a, **kw):
         raise RuntimeError("boom")
 
@@ -300,7 +300,7 @@ def test_pipeline_exception_returns_502_not_a_crash():
     assert r.status_code == 502
 
 
-def test_pipeline_timeout_returns_504_not_a_hang():
+def test_pipeline_timeout_returns_504_not_a_hang(api_principal):
     import asyncio
 
     async def fake_run_pipeline(*a, **kw):
@@ -313,7 +313,7 @@ def test_pipeline_timeout_returns_504_not_a_hang():
     assert "timeout" not in r.json()["detail"].lower() or "took longer than" in r.json()["detail"]
 
 
-def test_pipeline_timeout_is_actually_wired_to_settings():
+def test_pipeline_timeout_is_actually_wired_to_settings(api_principal):
     import asyncio
 
     from run_server import get_settings as route_get_settings
