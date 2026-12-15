@@ -5,7 +5,7 @@
  * and scoped permissions stored in the User & Role store (Section 5.3),
  * with inline role assignment and status activation (Section 5.2).
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getActAsUser, setActAsUser } from "../api";
 
@@ -72,7 +72,9 @@ interface UserManagementModalProps {
 export function UserManagementModal({ isOpen, onClose, initialTab = "users" }: UserManagementModalProps) {
   const [activeTab, setActiveTab] = useState<"users" | "pending_deletions">(initialTab);
   const [pendingDeletions, setPendingDeletions] = useState<PendingDeletionItem[]>([]);
-  const [pendingLoading, setPendingLoading] = useState(false);
+  const [pendingLoading, setPendingLoading] = useState(true);
+  const [pendingError, setPendingError] = useState<string | null>(null);
+  const pendingRequest = useRef(0);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<{ id: string; message: string; type: "success" | "error" } | null>(null);
 
@@ -126,33 +128,33 @@ export function UserManagementModal({ isOpen, onClose, initialTab = "users" }: U
       });
   }
 
-  function loadPendingDeletions() {
+  async function loadPendingDeletions() {
+    const request = ++pendingRequest.current;
     setPendingLoading(true);
-    fetch("/api/v1/admin/pending-deletions", {
-      headers: { Accept: "application/json" },
-    })
-      .then(async (res) => {
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body.detail || `HTTP ${res.status}: ${res.statusText}`);
-        }
-        return res.json();
-      })
-      .then((data) => {
-        setPendingDeletions(data.pending_deletions || []);
-        setPendingLoading(false);
-      })
-      .catch((err) => {
-        console.error("Failed to load pending deletions:", err);
-        setPendingLoading(false);
+    setPendingError(null);
+    try {
+      const res = await fetch("/api/v1/admin/pending-deletions", {
+        headers: { Accept: "application/json" },
       });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!Array.isArray(data?.pending_deletions)) throw new Error("Invalid queue response");
+      if (request === pendingRequest.current) setPendingDeletions(data.pending_deletions);
+    } catch (err) {
+      if (request !== pendingRequest.current) return;
+      setPendingDeletions([]);
+      setPendingError("Could not load pending deletions. The number of requests is unknown.");
+      console.error("Failed to load pending deletions", err);
+    } finally {
+      if (request === pendingRequest.current) setPendingLoading(false);
+    }
   }
 
   async function handleApproveDeletion(item: PendingDeletionItem) {
     setActionLoading(item.proposal_id);
     setActionNotice(null);
     try {
-      const res = await fetch(`/api/v1/admin/pending-deletions/${item.proposal_id}/approve`, {
+      const res = await fetch(`/api/v1/admin/pending-deletions/${item.proposal_id}/approve?version=${item.version}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
       });
@@ -174,7 +176,7 @@ export function UserManagementModal({ isOpen, onClose, initialTab = "users" }: U
     setActionLoading(item.proposal_id);
     setActionNotice(null);
     try {
-      const res = await fetch(`/api/v1/admin/pending-deletions/${item.proposal_id}/reject`, {
+      const res = await fetch(`/api/v1/admin/pending-deletions/${item.proposal_id}/reject?version=${item.version}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
       });
@@ -1077,7 +1079,14 @@ export function UserManagementModal({ isOpen, onClose, initialTab = "users" }: U
                 </div>
               )}
 
-              {pendingLoading && !pendingDeletions.length ? (
+              {pendingError ? (
+                <div role="alert" style={{ padding: "24px" }}>
+                  <p>{pendingError}</p>
+                  <button type="button" className="btn secondary small" onClick={loadPendingDeletions}>
+                    Retry
+                  </button>
+                </div>
+              ) : pendingLoading && !pendingDeletions.length ? (
                 <div style={{ padding: "40px 0", textAlign: "center" }} className="muted">
                   Checking pending deletion requests…
                 </div>
@@ -1246,6 +1255,10 @@ export function UserManagementModal({ isOpen, onClose, initialTab = "users" }: U
           <span className="muted small">
             {activeTab === "users" ? (
               <>Endpoint: <code>/api/v1/admin/users</code> • Total: {users.length} registered</>
+            ) : pendingError ? (
+              "Pending deletion count unavailable"
+            ) : pendingLoading ? (
+              "Refreshing pending deletions…"
             ) : (
               <>Endpoint: <code>/api/v1/admin/pending-deletions</code> • Total: {pendingDeletions.length} pending check{pendingDeletions.length === 1 ? "" : "s"}</>
             )}

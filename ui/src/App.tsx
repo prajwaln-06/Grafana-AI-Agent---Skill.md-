@@ -1,5 +1,5 @@
 import { FormEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
-import { fetchHealth, getActAsUser, searchObservability, setActAsUser } from "./api";
+import { ACT_AS_STORAGE_KEY, fetchHealth, getActAsUser, searchObservability, setActAsUser } from "./api";
 import { AuthProvider, RequireAuth, useAuth } from "./components/AuthGate";
 import { ProfileMenu } from "./components/ProfileMenu";
 import type { SearchHit, SearchResponse } from "./types";
@@ -142,10 +142,18 @@ function AppShell() {
 
   useEffect(() => {
     function onActAsChanged() {
+      setAiPrompt(null);
       setLocalActAsUser(getActAsUser());
     }
     window.addEventListener("grafana-ai:act-as-changed", onActAsChanged);
-    return () => window.removeEventListener("grafana-ai:act-as-changed", onActAsChanged);
+    function onStorage(event: StorageEvent) {
+      if (event.key === null || event.key === ACT_AS_STORAGE_KEY) onActAsChanged();
+    }
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("grafana-ai:act-as-changed", onActAsChanged);
+      window.removeEventListener("storage", onStorage);
+    };
   }, []);
 
   useEffect(() => {
@@ -576,6 +584,7 @@ function AppShell() {
             }}
           >
             <AdkAssistantTab
+              key={JSON.stringify([principal?.issuer, principal?.subject, principal?.userId, actAsUser])}
               externalPrompt={aiPrompt}
               onExternalPromptConsumed={() => setAiPrompt(null)}
             />

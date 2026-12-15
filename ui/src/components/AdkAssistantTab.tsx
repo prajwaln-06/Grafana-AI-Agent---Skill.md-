@@ -26,11 +26,6 @@ const WELCOME_MESSAGE: ChatMessage = {
   content: "Ask about metrics, logs, or dashboards.",
 };
 
-// In-memory chat state that lives for the active page runtime (survives AI toggle),
-// but resets cleanly whenever the website is restarted/reloaded.
-let memoryMessages: ChatMessage[] = [WELCOME_MESSAGE];
-let memorySessionId: string | null = null;
-
 // Purge any legacy sessionStorage entries from prior runs
 try {
   sessionStorage.removeItem("grafana_ai_chat_messages");
@@ -49,22 +44,11 @@ export default function AdkAssistantTab({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [sessionId, setSessionId] = useState<string | null>(() => memorySessionId);
-  const [messages, setMessages] = useState<ChatMessage[]>(() => memoryMessages);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE]);
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  // Sync to module-level memory so toggling AI on/off preserves the conversation
-  useEffect(() => {
-    memoryMessages = messages;
-  }, [messages]);
-
-  useEffect(() => {
-    memorySessionId = sessionId;
-  }, [sessionId]);
-
   function clearChat() {
-    memoryMessages = [WELCOME_MESSAGE];
-    memorySessionId = null;
     setMessages([WELCOME_MESSAGE]);
     setSessionId(null);
   }

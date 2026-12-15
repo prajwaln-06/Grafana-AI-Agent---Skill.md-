@@ -181,7 +181,7 @@ export default function ProposalCard({ proposal: initialProposal }: Props) {
     setSaving(true);
     setError(null);
     try {
-      const res = await modifyProposal(proposal.proposalId, ir);
+      const res = await modifyProposal(proposal.proposalId, ir, proposal.version);
       setProposal((prev) => ({
         ...prev,
         status: res?.status || "proposed",

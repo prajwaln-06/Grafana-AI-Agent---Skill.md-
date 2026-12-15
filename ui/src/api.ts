@@ -14,7 +14,7 @@ import type {
  */
 export const AUTH_EXPIRED_EVENT = "grafana-ai:auth-expired";
 
-const ACT_AS_STORAGE_KEY = "grafana_ai_act_as_user";
+export const ACT_AS_STORAGE_KEY = "grafana_ai_act_as_user";
 
 export function getActAsUser(): string | null {
   try {
@@ -280,12 +280,12 @@ export function previewProposal(proposalId: string, ir: any, panelIds?: string[]
   );
 }
 
-export function modifyProposal(proposalId: string, ir: any) {
+export function modifyProposal(proposalId: string, ir: any, version: number) {
   return json<any>(
     `/api/proposals/${proposalId}`,
     {
       method: "PUT",
-      body: JSON.stringify({ ir }),
+      body: JSON.stringify({ ir, version }),
     }
   );
 }
