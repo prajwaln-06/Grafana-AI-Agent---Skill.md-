@@ -154,10 +154,16 @@ npm run dev
 ```bash
 pytest tests/
 ```
-* The suite is deterministic and has no external dependencies. The current
-  run is **1015 passed, 3 skipped, 6 failed** — the six failures are all in
-  `tests/test_concept_catalog.py` and are pre-existing (dashboard concept
-  mapping), unrelated to the RBAC work.
+The test fixtures use temporary SQLite storage. OIDC and login tests start a
+local HTTP server and need permission to open a loopback socket. Use a
+test-only `AUTHENTIK_SESSION_SECRET` for tests that sign cookies.
+
+For a focused check of conversation ownership, proposal edits, independent
+approval and the admin deletion queue, run
+
+```bash
+python -m pytest -q tests/test_conversation_ownership.py tests/test_separation_of_duties.py tests/test_pending_deletions.py
+```
 
 ### Test the CLI
 ```bash
@@ -166,11 +172,14 @@ pytest tests/test_cli_users_add.py
 * Covers the argument validation, the duplicate check, the audit records, the
   `authz_version` bump and the administrative guardrails.
 
-### Build Frontend Production Bundle
+### Check the frontend
 ```bash
-cd ui && npm run build
+cd ui
+npm ci
+npm test
+npx tsc --noEmit
+npm run build
 ```
-* Compiles TypeScript and bundles Vite assets with 0 errors.
 
 ---
 
@@ -407,11 +416,22 @@ open http://localhost:5173
 
 ### Development mode
 
-With `AUTHENTIK_ENABLED=false` the API is completely open and no identity is
-established. This keeps the local workflow usable while the Authentik
-provider is being set up. It is a development convenience, **not** a
-security control: the backend logs a warning at startup, and the setting
-must be flipped to `true` before the service is reachable by anyone else.
+With `AUTHENTIK_ENABLED=false`, requests use a shared development
+administrator identity by default. Separate browsers therefore share the
+same account. Enable Authentik and sign in as different users to test
+conversation isolation.
+
+#### Conversation ownership
+
+Create a conversation with `POST /api/conversations` and use the returned
+`id` for reads and messages. Only the account that created it can read it,
+append messages, or attach proposal execution results. Unknown IDs and
+IDs owned by another account both return HTTP 404. An execution request
+with an inaccessible conversation stops before the Grafana write.
+
+Chat sessions, agent memory and query clarifications are scoped to the
+account. Two accounts can use the same chat session ID without sharing
+history or pending actions. This state lives in memory and resets on restart.
 
 ### Authorization (RBAC)
 
@@ -435,7 +455,7 @@ Authentik  ──identity (issuer, subject)──▶  User & Role Store
 #### The User & Role Store
 
 The store is a relational table set (PostgreSQL in the compose stack, SQLite
-at `app_data/rbac.db` as a fallback) holding three things:
+at `app_data/rbac.db` as a fallback).
 
 | Table | Holds |
 |---|---|
@@ -463,12 +483,13 @@ The boundaries are enforced in `app/auth/policy.py`, not in the UI:
 
 * `authorize_dashboard_read` / `authorize_dashboard_propose` / `authorize_dashboard_approve` / `authorize_dashboard_execute`
 * `authorize_alert_propose` / `authorize_alert_approve` / `authorize_alert_execute`
-* `authorize_promql` — observers may not execute Prometheus queries at all
+* `authorize_data_query` checks roles and environments for Prometheus and OpenSearch catalog queries. Observers can browse metadata but cannot execute these queries.
 * `authorize_proposal_rejection`, `authorize_alert_rejection`
 
 Every decision returns a `PolicyDecision` with an `allowed` flag, a
 human-readable `reason`, an `impact_class` and a `requires_second_approver`
-flag. A denial is a `403` with the reason attached.
+flag. Most protected endpoints return HTTP 403 for a denial. Chat may
+return a `policy_denied` status in the response body.
 
 #### Account statuses
 
@@ -525,22 +546,40 @@ that downgrades a destructive operation still gets the destructive
 classification.
 
 * `routine_edit` — one approver is enough.
-* `destructive_delete` — a **second, independent approver** is required: a
-  proposer may never approve their own destructive change, and never reject
-  their own proposal either.
+* `destructive_delete` requires an independent approver. Neither the
+  original proposer nor the author of the current revision can approve
+  the deletion, including through the admin queue.
 
-`revalidate_proposal_for_execution()` re-checks the approval state, the impact
-classification, the second-approver requirement and the approver's active
-status **immediately before execution** — an approval granted earlier is
-never trusted on its own.
+HTTP and MCP edits require write access to the existing target and the
+replacement, including any destination folder. Each edit preserves the
+original proposer, records the revision author and clears prior approval.
+If another edit wins during authorization, the HTTP endpoint returns 409.
+Reload the proposal before reviewing the new version.
+
+Dashboard execution rechecks the executor's permissions, the approved
+version, the content digest and the independence of the recorded approver.
+Dashboard and alert executions look up the recorded approver separately
+in the user store. Execution stops if that account is inactive, missing or
+unverifiable. The shared local development identity has no user row.
+The admin deletion queue rejects conflicting stored revisions and treats
+an empty Grafana MCP result as unconfirmed.
+
+#### Integration notes
+
+* Chat persists escalated deletions. Edits commit the revision, target,
+  digest and revision author to the database before updating memory.
+  Admin approval and rejection requests include the reviewed version.
+  A conflict returns HTTP 409 and requires a fresh review. Unescalated
+  proposals remain in memory.
+* The catalog endpoint checks OpenSearch permissions, but its client call
+  still needs integration. An empty chart alone cannot confirm a successful
+  query.
 
 #### The Audit Log
 
-Every identity event, role change, status change, scope change, proposal
-transition and administrative refusal is recorded in the append-only
-`audit_logs` table. The change and its audit record are written **in the same
-transaction**: if the audit records cannot be written, the change does not
-happen. Sensitive values are redacted before they are stored.
+The audit log records identity, access and proposal events. Grafana
+writes and database audit records are separate operations. Check the
+Grafana result when investigating an interrupted request.
 
 Recorded event types include `first_sign_in`, `user_role_changed`,
 `user_status_changed`, `user_scope_changed`, `user_access_modified`,
@@ -571,7 +610,10 @@ button in the UI is not a control.
 | `GET /api/v1/admin/seed-audit` | Report demo accounts whose Grafana UID references are stale (it only *reports*; it never repairs a reference) |
 | `GET /api/v1/admin/pending-deletions` | List destructive proposals awaiting an administrator decision |
 | `POST /api/v1/admin/pending-deletions/{proposal_id}/approve` \| `/reject` | Approve or reject a destructive proposal |
-| `POST /api/v1/admin/reload-skill` | Re-parse `SKILL.md` without restarting the service |
+| `POST /api/v1/admin/reload-skill` | Re-parse `SKILL.md` without restarting the . Proposal synchronization
+As Maintainer: Delete the test dashboard → Admin opens Admin Console → Pending Deletions (leave open).
+As Maintainer: Modify the proposal (e.g. update its title/details) → Admin tries approving the stale item (rejected), then clicks Refresh.
+Pass: Outdated revision approval is rejected; refresh shows the latest revision.service |
 
 The `PUT .../access` endpoint applies the same guardrails as the CLI:
 
