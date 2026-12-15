@@ -23,11 +23,10 @@ except ModuleNotFoundError:  # pragma: no cover - MCP 2.x renamed FastMCP
 
 from app.auth.policy import (
     authorize_dashboard_approve,
-    authorize_dashboard_propose,
     authorize_proposal_rejection,
 )
 from app.auth.principal import Principal
-from app.auth.resource_scope import authorize_proposal_scope, require_active_principal
+from app.auth.resource_scope import authorize_proposal_edit, authorize_proposal_scope, require_active_principal
 from app.grafana_tools.dashboard_writing import PROPOSALS, build_proposal, execute_approved_mutation
 
 UI_URI = "ui://hpe-grafana/dashboard-proposal"
@@ -89,19 +88,12 @@ async def modify_dashboard_proposal(proposal_id: str, ir_json: str) -> dict[str,
     principal = _authenticated_principal()
     ir = json.loads(ir_json)
     existing = PROPOSALS.get(proposal_id)
-    decision = await authorize_proposal_scope(principal, existing)
+    if not isinstance(ir, dict):
+        raise ValueError("Expected a dashboard proposal object.")
+    decision = await authorize_proposal_edit(principal, existing, ir)
     if not decision.allowed:
         raise _denied(decision.reason)
-    operation = str((ir or {}).get("operation") or "update")
-    propose_decision = authorize_dashboard_propose(
-        principal,
-        operation=operation,
-        dashboard_uid=(ir or {}).get("dashboardUid"),
-        folder_uid=(ir or {}).get("folderUid"),
-    )
-    if not propose_decision.allowed:
-        raise _denied(propose_decision.reason)
-    return PROPOSALS.modify(proposal_id, ir)
+    return PROPOSALS.modify(proposal_id, ir, expected_version=existing["version"])
 
 
 @mcp.tool(meta=UI_META, structured_output=True)

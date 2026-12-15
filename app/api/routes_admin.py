@@ -8,6 +8,8 @@ full process restart, and administrative management endpoints (Section 5.3 & 5.4
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
+import secrets
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -17,7 +19,7 @@ from sqlalchemy.orm import joinedload
 
 from app.auth.audit import AuditEvent, record_denial, record_event
 from app.auth.dependencies import require_admin_principal
-from app.auth.policy import VALID_ROLES, VALID_STATUSES
+from app.auth.policy import VALID_ROLES, VALID_STATUSES, authorize_dashboard_approve, revalidate_proposal_for_execution
 from app.auth.principal import Principal
 from app.catalog.runtime import reload_structured_catalog
 from app.config import get_settings
@@ -514,7 +516,8 @@ async def list_pending_deletions(
         # Merge from in-memory PROPOSALS store if any exists that isn't yet in DB
         from app.grafana_tools.dashboard_writing import PROPOSALS
 
-        for pid, prop in list(PROPOSALS._items.items()):
+        for prop in PROPOSALS.unmirrored():
+            pid = prop["proposalId"]
             if pid in seen_ids:
                 continue
             is_del = (
@@ -557,152 +560,171 @@ async def list_pending_deletions(
     return {"pending_deletions": items, "count": len(items)}
 
 
+def _pending_revision(proposal_id: str, version: int | None) -> tuple[dict, bool]:
+    from app.grafana_tools.dashboard_writing import PROPOSALS
+
+    try:
+        current = PROPOSALS.get(proposal_id)
+    except KeyError:
+        current = None
+    with get_db_session() as session:
+        row = session.get(ProposalModel, proposal_id)
+        if row:
+            stored = {
+                "proposalId": proposal_id, "version": row.version, "digest": row.digest,
+                "status": "proposed" if row.state == "pending_approval" else row.state,
+                "proposer_id": row.proposer_id,
+                "revision_author_id": row.revision_author_id or (row.proposer_id if row.version == 1 else None),
+                "operation": row.operation, "impact_class": row.impact_class,
+                "target_resource": row.target_resource, "ir": row.canonical_content,
+            }
+            if current and any(current.get(key) != stored[key] for key in (
+                "version", "digest", "proposer_id", "revision_author_id", "status",
+            )):
+                raise HTTPException(409, "Deletion records disagree. Reload the queue.")
+            current = stored
+    if not current:
+        raise HTTPException(404, "Proposal not found.")
+    if current["status"] != "proposed" or current.get("impact_class") != "destructive_delete":
+        raise HTTPException(409, "Deletion is no longer pending.")
+    if current["version"] != (version if version is not None else 1):
+        raise HTTPException(409, "Proposal changed. Reload and review the latest revision.")
+    return current, row is not None
+
+
+def _transition(record: dict, persisted: bool, status: str, actor: str, approval=None) -> None:
+    from app.grafana_tools.dashboard_writing import PROPOSALS, StaleProposalError
+
+    try:
+        PROPOSALS.transition_deletion(record, status, persisted=persisted, actor_id=actor, approval=approval)
+    except StaleProposalError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.post("/api/v1/admin/pending-deletions/{proposal_id}/approve")
 async def approve_pending_deletion(
     proposal_id: str,
     principal: Principal = Depends(require_admin_principal),
+    version: int | None = None,
 ) -> dict[str, Any]:
-    """Admin approves and executes a destructive deletion proposal."""
-    from datetime import datetime, timezone
-    import secrets
-    from app.grafana_tools.dashboard_writing import PROPOSALS
     from app.mcp.session import mcp_call
 
-    with get_db_session() as session:
-        prop = session.get(ProposalModel, proposal_id)
-        if not prop and proposal_id not in PROPOSALS._items:
-            raise HTTPException(status_code=404, detail="Proposal not found.")
+    record, persisted = _pending_revision(proposal_id, version)
+    if not record.get("proposer_id") or not record.get("revision_author_id"):
+        raise HTTPException(409, "Deletion authorship cannot be verified.")
+    decision = authorize_dashboard_approve(principal, proposal=record)
+    if not decision.allowed:
+        raise HTTPException(status_code=403, detail=decision.reason)
+    target = record.get("target_resource") or {}
+    canonical = record.get("ir") or {}
+    if not decision.requires_second_approver or not (
+        canonical.get("removeDashboard") or canonical.get("removeFolder")
+    ):
+        raise HTTPException(status_code=409, detail="Expected a dashboard or folder deletion.")
+    dash_uid = target.get("dashboardUid") or canonical.get("dashboardUid")
+    folder_uid = target.get("folderUid") or canonical.get("folderUid")
+    res_type = target.get("resourceType") or ("folder" if canonical.get("removeFolder") else "dashboard")
 
-        target = prop.target_resource if prop else PROPOSALS._items[proposal_id].get("target_resource", {})
-        canonical = prop.canonical_content if prop else PROPOSALS._items[proposal_id].get("ir", {})
-        dash_uid = target.get("dashboardUid") or canonical.get("dashboardUid")
-        folder_uid = target.get("folderUid") or canonical.get("folderUid")
-        res_type = target.get("resourceType") or ("folder" if canonical.get("removeFolder") else "dashboard")
+    if not (
+        (res_type == "folder" and canonical.get("removeFolder") and folder_uid)
+        or (res_type == "dashboard" and canonical.get("removeDashboard") and dash_uid)
+    ):
+        raise HTTPException(status_code=409, detail="Deletion target is inconsistent.")
 
-        # Execute deletion via Grafana MCP if configured
-        try:
-            if res_type == "folder" and folder_uid:
-                await mcp_call(
-                    "grafana_api_request",
-                    {"method": "DELETE", "endpoint": f"/api/folders/{folder_uid}"},
-                    raw=True,
-                    timeout=15.0,
-                )
-            elif dash_uid:
-                await mcp_call(
-                    "grafana_api_request",
-                    {"method": "DELETE", "endpoint": f"/api/dashboards/uid/{dash_uid}"},
-                    raw=True,
-                    timeout=15.0,
-                )
-        except Exception as exc:
-            logger.info("Deletion execution through MCP noted: %s", exc)
-
-        # Update DB proposal state
-        if prop:
-            prop.state = "applied"
-            prop.updated_at = datetime.now(timezone.utc)
-
-            appr = ApprovalModel(
-                approval_id=f"appr_{secrets.token_hex(4)}",
-                proposal_id=proposal_id,
-                proposal_version=prop.version,
-                digest=prop.digest,
-                approver_id=principal.user_id,
-                decision="approved",
-                approver_authz_version=principal.authz_version or 1,
-                approval_token=secrets.token_urlsafe(24),
-                token_used=True,
-                token_used_at=datetime.now(timezone.utc),
-                created_at=datetime.now(timezone.utc),
-            )
-            session.add(appr)
-            session.commit()
-
-        # Update in-memory PROPOSALS store if present
-        if proposal_id in PROPOSALS._items:
-            PROPOSALS._items[proposal_id]["status"] = "executed"
-            PROPOSALS._items[proposal_id]["approvedBy"] = principal.user_id
-            PROPOSALS._items[proposal_id]["approvedAt"] = datetime.now(timezone.utc).isoformat()
-
-        _audit(
-            AuditEvent.PROPOSAL_APPROVED,
-            actor_id=principal.user_id,
-            principal=principal,
-            decision="ALLOW",
-            reason="admin_approved_deletion",
-            target_type=res_type,
-            target_id=dash_uid or folder_uid,
-            details={"proposal_id": proposal_id, "action": "approve_deletion"},
+    endpoint = (f"/api/folders/{folder_uid}" if res_type == "folder"
+                else f"/api/dashboards/uid/{dash_uid}")
+    approved = dict(record, status="approved", approvedBy=principal.user_id)
+    decision = revalidate_proposal_for_execution(principal, approved)
+    if not decision.allowed:
+        raise HTTPException(403, decision.reason)
+    _transition(record, persisted, "executing", principal.user_id)
+    executing = dict(record, status="executing")
+    try:
+        result = await mcp_call(
+            "grafana_api_request", {"method": "DELETE", "endpoint": endpoint},
+            raw=True, timeout=15.0,
         )
-        _audit(
-            AuditEvent.PROPOSAL_EXECUTED,
-            actor_id=principal.user_id,
-            principal=principal,
-            decision="ALLOW",
-            reason="admin_executed_deletion",
-            target_type=res_type,
-            target_id=dash_uid or folder_uid,
-            details={"proposal_id": proposal_id, "action": "execute_deletion"},
-        )
+        if not result or not result.strip():
+            raise RuntimeError("Grafana did not confirm deletion.")
+    except Exception as exc:
+        _transition(executing, persisted, "proposed", principal.user_id)
+        logger.exception("Grafana deletion failed for proposal %s", proposal_id)
+        raise HTTPException(502, "Grafana did not confirm deletion.") from exc
 
-        # Invalidate in-memory dashboard cache and remove from demo dashboards
-        if dash_uid:
-            try:
-                from app.grafana_tools.demo_dashboards import DEMO_DASHBOARDS
-                DEMO_DASHBOARDS.pop(str(dash_uid), None)
-            except Exception:
-                pass
+    now = datetime.now(timezone.utc)
+    approval = ApprovalModel(
+        approval_id=f"appr_{secrets.token_hex(4)}", proposal_id=proposal_id,
+        proposal_version=record["version"], digest=record["digest"],
+        approver_id=principal.user_id, decision="approved",
+        approver_authz_version=principal.authz_version or 1,
+        approval_token=secrets.token_urlsafe(24), token_used=True,
+        token_used_at=now, created_at=now,
+    )
+    _transition(executing, persisted, "executed", principal.user_id, approval)
+
+    _audit(
+        AuditEvent.PROPOSAL_APPROVED,
+        actor_id=principal.user_id,
+        principal=principal,
+        decision="ALLOW",
+        reason="admin_approved_deletion",
+        target_type=res_type,
+        target_id=dash_uid or folder_uid,
+        details={"proposal_id": proposal_id, "action": "approve_deletion"},
+    )
+    _audit(
+        AuditEvent.PROPOSAL_EXECUTED,
+        actor_id=principal.user_id,
+        principal=principal,
+        decision="ALLOW",
+        reason="admin_executed_deletion",
+        target_type=res_type,
+        target_id=dash_uid or folder_uid,
+        details={"proposal_id": proposal_id, "action": "execute_deletion"},
+    )
+
+    # Invalidate in-memory dashboard cache and remove from demo dashboards
+    if dash_uid:
         try:
-            from app.grafana_tools.dashboard import invalidate_dashboard_cache
-            invalidate_dashboard_cache()
+            from app.grafana_tools.demo_dashboards import DEMO_DASHBOARDS
+            DEMO_DASHBOARDS.pop(str(dash_uid), None)
         except Exception:
             pass
+    try:
+        from app.grafana_tools.dashboard import invalidate_dashboard_cache
+        invalidate_dashboard_cache()
+    except Exception:
+        pass
 
-        return {
-            "status": "approved",
-            "proposal_id": proposal_id,
-            "message": f"Successfully approved and deleted {res_type} '{dash_uid or folder_uid}'.",
-        }
+    return {
+        "status": "approved",
+        "proposal_id": proposal_id,
+        "message": f"Successfully approved and deleted {res_type} '{dash_uid or folder_uid}'.",
+    }
 
 
 @router.post("/api/v1/admin/pending-deletions/{proposal_id}/reject")
 async def reject_pending_deletion(
     proposal_id: str,
     principal: Principal = Depends(require_admin_principal),
+    version: int | None = None,
 ) -> dict[str, Any]:
-    """Admin rejects a destructive deletion proposal."""
-    from datetime import datetime, timezone
-    from app.grafana_tools.dashboard_writing import PROPOSALS
+    record, persisted = _pending_revision(proposal_id, version)
+    _transition(record, persisted, "rejected", principal.user_id)
 
-    with get_db_session() as session:
-        prop = session.get(ProposalModel, proposal_id)
-        if not prop and proposal_id not in PROPOSALS._items:
-            raise HTTPException(status_code=404, detail="Proposal not found.")
+    _audit(
+        AuditEvent.PROPOSAL_REJECTED,
+        actor_id=principal.user_id,
+        principal=principal,
+        decision="ALLOW",
+        reason="admin_rejected_deletion",
+        target_type="proposal",
+        target_id=proposal_id,
+        details={"proposal_id": proposal_id, "action": "reject_deletion"},
+    )
 
-        if prop:
-            prop.state = "rejected"
-            prop.updated_at = datetime.now(timezone.utc)
-            session.commit()
-
-        if proposal_id in PROPOSALS._items:
-            PROPOSALS._items[proposal_id]["status"] = "rejected"
-            PROPOSALS._items[proposal_id]["rejectedBy"] = principal.user_id
-            PROPOSALS._items[proposal_id]["rejectedAt"] = datetime.now(timezone.utc).isoformat()
-
-        _audit(
-            AuditEvent.PROPOSAL_REJECTED,
-            actor_id=principal.user_id,
-            principal=principal,
-            decision="ALLOW",
-            reason="admin_rejected_deletion",
-            target_type="proposal",
-            target_id=proposal_id,
-            details={"proposal_id": proposal_id, "action": "reject_deletion"},
-        )
-
-        return {
-            "status": "rejected",
-            "proposal_id": proposal_id,
-            "message": "Deletion proposal was rejected.",
-        }
+    return {
+        "status": "rejected",
+        "proposal_id": proposal_id,
+        "message": "Deletion proposal was rejected.",
+    }

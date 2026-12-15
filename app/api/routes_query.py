@@ -15,7 +15,7 @@ from app.api.schemas import QueryRequest, QueryResponse
 from app.api.telemetry_helpers import count_api_active_sessions
 from app.auth.dependencies import require_principal
 from app.auth.environment import EnvironmentDenied, EnvironmentRequired, resolve_environment
-from app.auth.policy import authorize_promql
+from app.auth.policy import authorize_data_query, authorize_promql
 from app.auth.principal import Principal
 from app.config import get_settings
 from app.pipeline import (
@@ -75,7 +75,7 @@ async def _query_impl(
 
     context = PipelineContext()
     if body.session_id:
-        entry = store.get(body.session_id)
+        entry = store.consume(body.session_id, owner=principal.session_owner)
         if entry is None:
             logger.warning("Session %s not found or expired; starting fresh context", body.session_id)
             context = PipelineContext()
@@ -85,7 +85,6 @@ async def _query_impl(
                 previous_result=entry.result,
                 clarification_answer=body.question,
             )
-            store.delete(body.session_id)
 
     try:
         if settings.dependent_query_resolution_enabled:
@@ -119,7 +118,7 @@ async def _query_impl(
         raise HTTPException(status_code=502, detail="The query pipeline failed unexpectedly. Please try again.")
 
     if _needs_clarification(contract):
-        new_session_id = store.create(body.question, contract)
+        new_session_id = store.create(body.question, contract, owner=principal.session_owner)
         return QueryResponse(result=contract, session_id=new_session_id)
 
     executed = contract if already_executed else executor.execute_contract(contract, settings)
@@ -283,16 +282,11 @@ async def run_catalog_query(
     principal: Principal = Depends(require_principal),
 ) -> dict:
     source_id = body.get("sourceId", "prometheus")
-    if source_id == "prometheus":
-        environment = _resolve_request_environment(principal, body.get("environment"))
-        prom_dec = authorize_promql(principal, is_custom=False, expr=body.get("queryId", ""), environment=environment)
-        if not prom_dec.allowed:
-            raise HTTPException(
-                status_code=403,
-                detail=f"RBAC policy denied: {prom_dec.reason}",
-            )
+    environment = _resolve_request_environment(principal, body.get("environment"))
+    decision = authorize_data_query(principal, source_id, environment)
+    if not decision.allowed:
+        raise HTTPException(status_code=403, detail=f"RBAC policy denied: {decision.reason}")
     settings = get_settings()
-    source_id = body.get("sourceId", "prometheus")
     metric_id = body.get("metricId", "")
     query_id = body.get("queryId", "")
     range_str = body.get("range", "1h")

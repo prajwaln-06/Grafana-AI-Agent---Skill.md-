@@ -17,7 +17,8 @@ from google.adk.evaluation.local_eval_set_results_manager import LocalEvalSetRes
 from google.genai import types
 
 from app import telemetry
-from app.auth.dependencies import require_admin_principal
+from app.auth.dependencies import require_admin_principal, require_principal
+from app.auth.principal import Principal
 from app.config import get_settings
 from app.skill_index import SkillIndex
 
@@ -177,20 +178,22 @@ def _update_active_sessions_gauge() -> None:
 
 
 @app.post("/api/v1/query", response_model=QueryResponse)
-async def query(body: QueryRequest, request: Request) -> QueryResponse:
+async def query(
+    body: QueryRequest, request: Request, principal: Principal = Depends(require_principal),
+) -> QueryResponse:
     with telemetry.track_agent_turn(session_counter=_count_adk_sessions) as turn:
-        return await _query_impl(body, request, turn)
+        return await _query_impl(body, request, turn, principal)
 
 
 async def _query_impl(
-    body: QueryRequest, request: Request, turn: dict[str, str]
+    body: QueryRequest, request: Request, turn: dict[str, str], principal: Principal
 ) -> QueryResponse:
     runner = await adk_web_server.get_runner_async("app")
     session_id = body.session_id
     
     if session_id:
         session = await adk_web_server.session_service.get_session(
-            app_name="app", user_id="default_user", session_id=session_id
+            app_name="app", user_id=principal.session_owner, session_id=session_id
         )
         if not session:
             raise HTTPException(
@@ -204,7 +207,7 @@ async def _query_impl(
     events = []
     try:
         async for event in runner.run_async(
-            user_id="default_user",
+            user_id=principal.session_owner,
             session_id=session_id,
             new_message=types.Content(parts=[types.Part(text=body.question)]),
         ):
@@ -245,10 +248,10 @@ async def _query_impl(
 
 
 @app.post("/api/v1/alerts/confirm")
-async def confirm_alert(body: ConfirmAlertRequest):
+async def confirm_alert(body: ConfirmAlertRequest, principal: Principal = Depends(require_principal)):
     settings = get_settings()
     session = await adk_web_server.session_service.get_session(
-        app_name="app", user_id="default_user", session_id=body.session_id
+        app_name="app", user_id=principal.session_owner, session_id=body.session_id
     )
     if not session:
         raise HTTPException(

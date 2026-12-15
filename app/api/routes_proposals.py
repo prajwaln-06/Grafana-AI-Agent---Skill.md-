@@ -2,6 +2,7 @@ import copy
 import logging
 import os
 import secrets
+from threading import Lock
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -24,16 +25,19 @@ from app.auth.policy import (
     authorize_promql,
     authorize_proposal_rejection,
 )
-from app.auth.principal import Principal
+from app.auth.principal import Principal, principal_scope
 from app.auth.resource_scope import (
     AuthorizationDenied,
+    authorize_proposal_edit,
     authorize_proposal_scope,
     folder_in_scope,
     resolve_destination_folder,
 )
 from app.config import get_settings
+from app.dashboard.intent import resolve_intent
 from app.grafana_tools.dashboard_writing import (
     PROPOSALS,
+    StaleProposalError,
     build_proposal,
     compile_dashboard,
     execute_approved_mutation,
@@ -49,7 +53,8 @@ from app.grafana_tools.alerting import (
 logger = logging.getLogger("grafana_ai.routes_proposals")
 router = APIRouter(tags=["proposals"])
 
-_CONVERSATIONS: Dict[str, Dict[str, Any]] = {}
+_CONVERSATIONS: dict[str, tuple[str, dict[str, Any]]] = {}
+_CONVERSATION_LOCK = Lock()
 
 
 async def _authorize_proposal_scope(principal: Principal, proposal: Dict[str, Any] | None) -> PolicyDecision:
@@ -94,26 +99,24 @@ def _authorize_alert_proposal_scope(principal: Principal, proposal: Dict[str, An
     return True
 
 
-def _get_conversation(cid: str) -> Dict[str, Any]:
-    if cid not in _CONVERSATIONS:
-        _CONVERSATIONS[cid] = {
-            "id": cid,
-            "messages": [
-                {
-                    "id": "welcome",
-                    "role": "assistant",
-                    "kind": "text",
-                    "text": "Ask me to inspect, query, or propose changes to your dashboards.",
-                    "agent_response": "Ask me to inspect, query, or propose changes to your dashboards.",
-                }
-            ],
-        }
-    return _CONVERSATIONS[cid]
-
-
-def _append_message(cid: str, msg: Dict[str, Any]) -> None:
-    conv = _get_conversation(cid)
-    conv["messages"].append(msg)
+def _get_conversation(cid: str, principal: Principal, *, create: bool = False) -> dict[str, Any]:
+    """Claim a new ID atomically and keep ownership out of the public payload."""
+    owner = principal.session_owner
+    with _CONVERSATION_LOCK:
+        entry = _CONVERSATIONS.get(cid)
+        if entry is None and create:
+            welcome = "Ask me to inspect, query, or propose changes to your dashboards."
+            conversation = {
+                "id": cid,
+                "messages": [{
+                    "id": "welcome", "role": "assistant", "kind": "text",
+                    "text": welcome, "agent_response": welcome,
+                }],
+            }
+            entry = _CONVERSATIONS[cid] = (owner, conversation)
+        if entry is None or entry[0] != owner:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        return entry[1]
 
 
 def _grafana_url(result: dict) -> str | None:
@@ -155,6 +158,7 @@ class PreviewRequest(BaseModel):
 
 class ModifyRequest(BaseModel):
     ir: Dict[str, Any]
+    version: int | None = None
 
 
 class ActionRequest(BaseModel):
@@ -164,14 +168,17 @@ class ActionRequest(BaseModel):
 
 
 @router.post("/api/conversations")
-async def create_conversation(req: Optional[CreateConversationRequest] = None):
+async def create_conversation(
+    req: Optional[CreateConversationRequest] = None,
+    principal: Principal = Depends(require_principal),
+):
     cid = (req and req.conversationId) or secrets.token_urlsafe(18)
-    return _get_conversation(cid)
+    return copy.deepcopy(_get_conversation(cid, principal, create=True))
 
 
 @router.get("/api/conversations/{conversation_id}")
-async def get_conversation(conversation_id: str):
-    return _get_conversation(conversation_id)
+async def get_conversation(conversation_id: str, principal: Principal = Depends(require_principal)):
+    return copy.deepcopy(_get_conversation(conversation_id, principal))
 
 
 @router.post("/api/conversations/{conversation_id}/messages")
@@ -190,25 +197,28 @@ async def post_conversation_message(
         return conv
 
 
+def _check_chat_operation(principal: Principal, text: str) -> None:
+    # Early feedback only. The tools authorize actual operations and targets.
+    operation = resolve_intent(text).operation
+    if operation and operation != "read" and principal.role == "observer":
+        decision = authorize_dashboard_propose(principal, operation=operation)
+        if not decision.allowed:
+            raise HTTPException(status_code=403, detail=f"RBAC policy denied: {decision.reason}")
+
+
 async def _post_conversation_message_impl(
     conversation_id: str,
     req: MessageRequest,
     principal: Principal,
 ):
+    conversation = _get_conversation(conversation_id, principal)
     request_text = req.request.strip()
     if not request_text:
         raise HTTPException(status_code=400, detail="Message is required.")
 
-    # Observers are strictly read-only and cannot mutate dashboards or alerts
-    if principal.role == "observer":
-        if any(w in request_text.lower() for w in ["create", "add", "make", "build", "update", "modify", "delete", "remove"]):
-            raise HTTPException(
-                status_code=403,
-                detail="RBAC policy denied: Role 'observer' cannot propose or modify dashboards/panels.",
-            )
+    _check_chat_operation(principal, request_text)
 
-    _append_message(
-        conversation_id,
+    conversation["messages"].append(
         {"id": secrets.token_urlsafe(10), "role": "user", "text": request_text},
     )
 
@@ -236,9 +246,9 @@ async def _post_conversation_message_impl(
     if turn.get("timings"):
         assistant_msg["timings"] = turn["timings"]
 
-    _append_message(conversation_id, assistant_msg)
+    conversation["messages"].append(assistant_msg)
 
-    conv = copy.deepcopy(_get_conversation(conversation_id))
+    conv = copy.deepcopy(conversation)
     conv["message"] = assistant_msg
     return conv
 
@@ -324,12 +334,7 @@ async def _adk_chat_impl(
     req: AdkChatRequest,
     principal: Principal,
 ):
-    if principal.role == "observer":
-        if any(w in req.message.lower() for w in ["create", "add", "make", "build", "update", "modify", "delete", "remove"]):
-            raise HTTPException(
-                status_code=403,
-                detail="RBAC policy denied: Role 'observer' cannot propose or modify dashboards/panels.",
-            )
+    _check_chat_operation(principal, req.message)
 
     cid = req.conversationId or req.sessionId or f"sess_{secrets.token_hex(8)}"
     result = run_adk_agent(
@@ -552,6 +557,8 @@ async def execute_proposal(
 ):
     if not req.approvalToken:
         raise HTTPException(status_code=400, detail="Missing approval token")
+    # Check the optional conversation before any Grafana side effect.
+    conversation = _get_conversation(req.conversationId, principal) if req.conversationId else None
     try:
         prop = PROPOSALS.get(proposal_id)
         # Authorization is revalidated independently of the earlier approval,
@@ -602,7 +609,7 @@ async def execute_proposal(
             },
         )
 
-        if req.conversationId:
+        if conversation is not None:
             exec_msg = {
                 "id": secrets.token_urlsafe(10),
                 "role": "assistant",
@@ -611,7 +618,7 @@ async def execute_proposal(
                 "agent_response": f"Dashboard '{prop.get('ir', {}).get('name', 'Dashboard')}' successfully applied to Grafana.",
                 "dashboardUrl": dashboard_url,
             }
-            _append_message(req.conversationId, exec_msg)
+            conversation["messages"].append(exec_msg)
             result["message"] = exec_msg
 
         return {"status": "success", **result}
@@ -673,30 +680,16 @@ async def modify_proposal(
     principal: Principal = Depends(require_principal),
 ):
     try:
-        # The lookup proves the proposal exists before it is modified.
-        PROPOSALS.get(proposal_id)
-    except KeyError:
-        raise HTTPException(status_code=404, detail="Proposal not found")
-
-    # A modified IR is client-supplied content: its target must be inside the
-    # caller's scope before it is stored as a new proposal version.
-    scope_dec = await _authorize_proposal_scope(principal, {"ir": req.ir or {}})
-    if not scope_dec.allowed:
-        raise HTTPException(status_code=403, detail=f"RBAC policy denied: {scope_dec.reason}")
-
-    operation = str((req.ir or {}).get("operation") or "update")
-    dec = authorize_dashboard_propose(
-        principal,
-        operation=operation,
-        dashboard_uid=(req.ir or {}).get("dashboardUid"),
-        folder_uid=(req.ir or {}).get("folderUid"),
-    )
-    if not dec.allowed:
-        raise HTTPException(status_code=403, detail=f"RBAC policy denied: {dec.reason}")
-    try:
-        updated = PROPOSALS.modify(proposal_id, req.ir)
-        # The modification itself is audited by the proposal store.
-        return updated
+        existing = PROPOSALS.get(proposal_id)
+        decision = await authorize_proposal_edit(principal, existing, req.ir)
+        if not decision.allowed:
+            raise HTTPException(status_code=403, detail=f"RBAC policy denied: {decision.reason}")
+        if req.version is not None and req.version != existing["version"]:
+            raise StaleProposalError("Proposal changed. Reload before saving your changes.")
+        with principal_scope(principal):
+            return PROPOSALS.modify(proposal_id, req.ir, expected_version=existing["version"])
+    except StaleProposalError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError:
         raise HTTPException(status_code=404, detail="Proposal not found")
     except ValueError as e:

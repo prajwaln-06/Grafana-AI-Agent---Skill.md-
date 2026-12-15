@@ -13,6 +13,7 @@ import logging
 import re
 import secrets
 import time
+from threading import Lock
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -93,24 +94,22 @@ class UnifiedSessionStore:
     """Thread-safe in-memory session manager for multi-turn conversations."""
 
     def __init__(self) -> None:
-        self._sessions: dict[str, SessionState] = {}
+        self._sessions: dict[tuple[str, str], SessionState] = {}
+        self._lock = Lock()
 
-    def get_or_create(self, session_id: Optional[str]) -> SessionState:
-        now = time.time()
-        # Clean expired sessions (older than 2 hours)
-        expired = [sid for sid, s in self._sessions.items() if now - s.last_active > 7200]
-        for sid in expired:
-            self._sessions.pop(sid, None)
-
-        if not session_id or session_id not in self._sessions:
-            new_id = session_id or f"sess_{secrets.token_hex(8)}"
-            session = SessionState(session_id=new_id)
-            self._sessions[new_id] = session
+    def get_or_create(self, session_id: Optional[str], principal: Principal) -> SessionState:
+        sid = session_id or f"sess_{secrets.token_hex(8)}"
+        key = (principal.session_owner, sid)
+        with self._lock:
+            now = time.time()
+            expired = [k for k, s in self._sessions.items() if now - s.last_active > 7200]
+            for expired_key in expired:
+                del self._sessions[expired_key]
+            session = self._sessions.get(key)
+            if session is None:
+                session = self._sessions[key] = SessionState(session_id=sid)
+            session.last_active = now
             return session
-
-        session = self._sessions[session_id]
-        session.last_active = now
-        return session
 
 
 SESSION_STORE = UnifiedSessionStore()
@@ -185,7 +184,7 @@ async def _unified_chat_impl(
     principal: Principal,
 ) -> ChatResponse:
     text = req.message.strip()
-    session = SESSION_STORE.get_or_create(req.sessionId or req.conversationId)
+    session = SESSION_STORE.get_or_create(req.sessionId or req.conversationId, principal)
     settings = get_settings()
     skill_index = getattr(request.app.state, "skill_index", None)
     if not skill_index:
@@ -602,6 +601,7 @@ async def _unified_chat_impl(
                 "status": "proposed",
                 "ir": ir,
                 "proposer_id": principal.user_id,
+                "revision_author_id": principal.user_id,
                 "proposer_role": principal.role,
                 "operation": "delete",
                 "impact_class": "destructive_delete",
@@ -613,27 +613,7 @@ async def _unified_chat_impl(
                 },
                 "digest": digest,
             }
-            PROPOSALS._items[pid] = proposal_obj
-
-            # Persist to database ProposalModel
-            from app.storage.database import get_db_session
-            from app.storage.models import ProposalModel
-            with get_db_session() as db_session:
-                prop_model = ProposalModel(
-                    proposal_id=pid,
-                    version=1,
-                    proposer_id=principal.user_id,
-                    operation="delete",
-                    impact_class="destructive_delete",
-                    target_resource={"folderUid": target_folder, "resourceType": "folder", "title": f"Folder {target_folder}"},
-                    canonical_content=ir,
-                    digest=digest,
-                    state="pending_approval",
-                    requires_second_approver=True,
-                    policy_version="1.0",
-                )
-                db_session.merge(prop_model)
-                db_session.commit()
+            PROPOSALS.escalate(proposal_obj, new_folder=True)
 
             if effective_role == "maintainer":
                 answer_text = (
@@ -761,27 +741,7 @@ async def _unified_chat_impl(
                 dash_uid = ir_data.get("dashboardUid", "")
 
                 if is_delete:
-                    # Persist dashboard deletion proposal to DB
-                    from app.storage.database import get_db_session
-                    from app.storage.models import ProposalModel
-                    with get_db_session() as db_session:
-                        existing = db_session.get(ProposalModel, pid)
-                        if not existing:
-                            prop_model = ProposalModel(
-                                proposal_id=pid,
-                                version=proposal_obj.get("version", 1),
-                                proposer_id=principal.user_id,
-                                operation="delete",
-                                impact_class="destructive_delete",
-                                target_resource=proposal_obj.get("target_resource") or {"dashboardUid": dash_uid, "folderUid": ir_data.get("folderUid")},
-                                canonical_content=ir_data,
-                                digest=proposal_obj.get("digest", ""),
-                                state="pending_approval",
-                                requires_second_approver=True,
-                                policy_version="1.0",
-                            )
-                            db_session.add(prop_model)
-                            db_session.commit()
+                    PROPOSALS.escalate(proposal_obj)
 
                     if (principal.role or "").lower() == "maintainer":
                         answer_text = (
@@ -1019,7 +979,7 @@ async def _unified_chat_impl(
             }
 
         return respond(ChatResponse(
-            status="error" if adk_out.get("status") == "error" else "ok",
+            status=adk_out["status"] if adk_out.get("status") in ("policy_denied", "error") else "ok",
             sessionId=session.session_id,
             intent="dashboard",
             agents=["ADK Agent", "MCP-Grafana"],
@@ -1031,7 +991,9 @@ async def _unified_chat_impl(
         ))
 
     # C) Telemetry Metric Query (SKILL.md PromQL Engine)
-    if skill_index:
+    # Observers can ask general questions but cannot use the query pipeline.
+    # Route them to the conversational fallback and its scoped tools.
+    if skill_index and principal.role != "observer":
         prom_dec = authorize_promql(principal, is_custom=True, expr=text, environment=environment_context())
         if not prom_dec.allowed:
             return respond(ChatResponse(
@@ -1156,8 +1118,7 @@ async def _unified_chat_impl(
             logger.warning("SKILL.md pipeline error: %s; falling back to ADK agent", e)
 
     # D) General Conversational Fallback
-    # If the user request relates to Prometheus metrics, PromQL, or dashboard mutations,
-    # enforce role restrictions before calling the fallback runner.
+    # Dashboard operations were handled above. Refuse explicit metric queries here.
     if principal.role == "observer":
         if re.search(r"\b(cpu|memory|mem|disk|load|usage|metric|metrics|query|queries|promql|prometheus|rate|bytes)\b", text, re.I):
             prom_dec = authorize_promql(principal, is_custom=True, expr=text, environment=environment_context())
@@ -1170,21 +1131,10 @@ async def _unified_chat_impl(
                     steps=[ChatStep(step=1, agent="Policy Module", action="evaluated RBAC permissions", result="DENIED")],
                     answer=f"🚫 **Access Denied (RBAC)**: Your assigned role is **`{principal.role}`**.\n\n{prom_dec.reason}",
                 ))
-        if re.search(r"\b(dashboard|panel|board)\b", text, re.I) and re.search(r"\b(create|add|make|build|insert|update|modify|delete|remove)\b", text, re.I):
-            dash_dec = authorize_dashboard_propose(principal, operation="create")
-            if not dash_dec.allowed:
-                return respond(ChatResponse(
-                    status="policy_denied",
-                    sessionId=session.session_id,
-                    intent="dashboard_proposal",
-                    agents=["Policy Module"],
-                    steps=[ChatStep(step=1, agent="Policy Module", action="evaluated RBAC permissions", result="DENIED")],
-                    answer=f"🚫 **Access Denied (RBAC)**: Your assigned role is **`{principal.role}`**.\n\n{dash_dec.reason}",
-                ))
 
     adk_out = run_adk_agent(request=text, conversation_id=session.session_id, principal=principal)
     return respond(ChatResponse(
-        status="error" if adk_out.get("status") == "error" else "ok",
+        status=adk_out["status"] if adk_out.get("status") in ("policy_denied", "error") else "ok",
         sessionId=session.session_id,
         intent="general",
         agents=["ADK Agent"],
@@ -1222,7 +1172,7 @@ async def confirm_alert_endpoint(
             detail=f"RBAC policy denied: {alert_dec.reason}",
         )
     from app.grafana_client import create_alert_rule
-    session = SESSION_STORE.get_or_create(req.session_id)
+    session = SESSION_STORE.get_or_create(req.session_id, principal)
 
     if not req.confirm:
         telemetry.record_alert_proposal("discarded")
